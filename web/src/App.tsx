@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut, type User } from 'firebase/auth';
 import { doc, getDoc, increment, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, isFirebaseConfigured } from './firebase';
 
@@ -380,9 +380,22 @@ export function App() {
     }
     try {
       await signInWithPopup(auth, googleProvider);
-      setStatusMsg('Signed in! You have 10 free videos ready.');
-    } catch {
-      setStatusMsg('Sign-in was cancelled or blocked. Please try again.');
+      setStatusMsg('Signed in with Google! You have 10 free videos ready.');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-blocked') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          /* fall through */
+        }
+      }
+      if (code === 'auth/operation-not-allowed') {
+        setStatusMsg('Turn on Google in Firebase Console → Authentication → Sign-in method. Your 10 free videos already work without waiting!');
+      } else {
+        setStatusMsg(`Google sign-in error (${code || 'blocked'}). Your 10 free videos already work right away!`);
+      }
     }
   };
 
@@ -393,17 +406,10 @@ export function App() {
   };
 
   const triggerRender = async (workflowFile: string, isBeta: boolean) => {
-    if (!isOwner) {
-      if (isFirebaseConfigured && !user) {
-        setTab('you');
-        setStatusMsg('Sign in with Google below to unlock your 10 free videos (or enter Owner Passcode).');
-        return;
-      }
-      if (freeLeft <= 0) {
-        setTab('you');
-        setStatusMsg('Your 10 free videos are used! Enter the Owner Passcode in Settings to continue.');
-        return;
-      }
+    if (!isOwner && freeLeft <= 0) {
+      setTab('you');
+      setStatusMsg('Your 10 free videos are used! Enter the Owner Passcode (Apoorv) in Settings to continue.');
+      return;
     }
     if (!githubToken) {
       setTab('you');
@@ -513,8 +519,8 @@ export function App() {
               <button className="pill" style={{ cursor: 'pointer', background: '#fff' }} onClick={() => setShowHistory((v) => !v)}>
                 📜 History ({sessions.length})
               </button>
-              <button className="pill" style={{ cursor: 'pointer' }} onClick={() => startNewChat('')}>
-                + New Chat
+              <button className="pill" style={{ cursor: 'pointer', background: '#c6ff00' }} onClick={() => startNewChat('')}>
+                + Brand New Video
               </button>
             </div>
           </div>
