@@ -12,6 +12,13 @@ interface WorkflowRun {
   html_url: string;
 }
 
+interface ChatMsg {
+  role: 'user' | 'ai';
+  text: string;
+}
+
+const CAST_LIST = ['kip_c', 'leo_c', 'mia', 'milo_c', 'dad_c', 'mom_c', 'mayor_c', 'police_c'];
+
 const DEFAULT_ASSETS = `town: 14823232878
 kip_c: 140471849933649
 leo_c: 9897396789
@@ -32,8 +39,12 @@ export function App() {
 
   const [prompt, setPrompt] = useState('In this town, whenever you get embarrassed, you sink straight into the floor.');
   const [duration, setDuration] = useState('45');
+  const [selectedCast, setSelectedCast] = useState<string[]>(['kip_c', 'leo_c', 'mia']);
   const [scriptTxt, setScriptTxt] = useState('');
   const [planJson, setPlanJson] = useState('');
+  const [chatInput, setChatInput] = useState('');
+  const [chatLog, setChatLog] = useState<ChatMsg[]>([]);
+
   const [pipelineStep, setPipelineStep] = useState(0);
   const [busy, setBusy] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
@@ -74,7 +85,7 @@ export function App() {
     const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
     if (githubToken) headers.Authorization = `Bearer ${githubToken}`;
     try {
-      const r = await fetch(`https://api.github.com/repos/${githubRepo}/actions/runs?per_page=6`, { headers });
+      const r = await fetch(`https://api.github.com/repos/${githubRepo}/actions/runs?per_page=8`, { headers });
       const d = await r.json();
       setRuns(d.workflow_runs || []);
     } catch {
@@ -86,6 +97,10 @@ export function App() {
     verifyGitHub();
     loadRuns();
   }, []);
+
+  const toggleCast = (id: string) => {
+    setSelectedCast((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   const handleGitHubOAuth = async () => {
     if (!auth || !githubProvider) {
@@ -101,46 +116,46 @@ export function App() {
     }
   };
 
+  const callGitHubModels = async (messages: Array<{ role: string; content: string }>) => {
+    const resp = await fetch('https://models.inference.ai.azure.com/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${githubToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-4o-mini', response_format: { type: 'json_object' }, messages }),
+    });
+    if (!resp.ok) throw new Error(`GitHub Models HTTP ${resp.status}`);
+    const data = await resp.json();
+    return JSON.parse(data.choices[0].message.content);
+  };
+
   const handleGenerateWithAI = async () => {
     setBusy('ai');
     setStatusMsg('');
     setPipelineStep(1);
     try {
       if (githubToken) {
-        // Use GitHub Models API (works with standard GitHub Token!)
-        const sys = `You are a Town Story Engine director. Return ONLY JSON {"script": "...", "plan": {"cast": {...}, "beats": [...]}}.
-Target ${duration}s. Cast: kip_c, leo_c, mia, milo_c, dad_c, mayor_c, police_c.
+        try {
+          const sys = `You are a Town Story Engine director. Return ONLY JSON {"script": "...", "plan": {"cast": {...}, "beats": [...]}}.
+Target ${duration}s. Use selected cast: ${selectedCast.join(', ')}.
 Sets: school_hall, school_front, cafeteria, driveway, park.
 Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces (sad, cry, shock, blushing, love, laugh) on every drop/action.`;
-        const resp = await fetch('https://models.inference.ai.azure.com/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${githubToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini',
-            response_format: { type: 'json_object' },
-            messages: [
-              { role: 'system', content: sys },
-              { role: 'user', content: `Story premise: ${prompt}` },
-            ],
-          }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          const parsed = JSON.parse(data.choices[0].message.content);
+          const parsed = await callGitHubModels([
+            { role: 'system', content: sys },
+            { role: 'user', content: `Story premise: ${prompt}` },
+          ]);
           setScriptTxt(parsed.script || prompt);
           setPlanJson(JSON.stringify(parsed.plan, null, 2));
+          setChatLog([{ role: 'ai', text: 'Generated script & plan.json! Tell me if you want to add characters or change any scene.' }]);
           setStatusMsg('AI generated script.txt & plan.json via GitHub Models!');
           setBusy('');
           return;
+        } catch {
+          /* fall through to recipe fallback */
         }
       }
-      // Recipe fallback if GitHub Models isn't enabled on the token
+      const castMap = Object.fromEntries(selectedCast.map((c) => [c.replace('_c', ''), c]));
       const fallbackScript = `${prompt}\nMy best friend Leo yelled a secret across the hallway just to watch me drop.\nMaya laughed and helped me back up.`;
       const fallbackPlan = {
-        cast: { kip: 'kip_c', leo: 'leo_c', maya: 'mia' },
+        cast: castMap,
         beats: [
           {
             text: prompt,
@@ -148,7 +163,7 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
             place: { kip: [-9.0, 0, -70], leo: [0, 0, 0], maya: [4.5, 0, 15] },
             do: [
               { who: 'kip', do: 'run', to: [-4.5, 0], at: 'w0' },
-              { who: 'kip', do: 'face', face: 'blushing', at: 'w6' },
+              { who: 'kip', do: 'face', face: 'sad', at: 'w6' },
               { who: 'kip', do: 'sink', to: 1.8, slam: true, at: 'w8' },
               { who: 'leo', do: 'point', xy: [-4.5, 0], at: 'w8' },
             ],
@@ -159,40 +174,92 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
       };
       setScriptTxt(fallbackScript);
       setPlanJson(JSON.stringify(fallbackPlan, null, 2));
-      setStatusMsg('Generated script & plan.json using Town Story recipe (connect GitHub token for live AI).');
-    } catch (e) {
-      setStatusMsg(`AI Error: ${(e as Error).message}`);
+      setChatLog([{ role: 'ai', text: 'Created starter script & plan! Chat here to add characters (e.g. "add mayor_c") or edit beats.' }]);
+      setStatusMsg('Generated script & plan.json using Town Story recipe.');
     } finally {
       setBusy('');
     }
   };
 
-  const handleTriggerBlenderRender = async () => {
+  const handleChatEdit = async () => {
+    const msg = chatInput.trim();
+    if (!msg || !planJson) return;
+    setChatInput('');
+    setChatLog((prev) => [...prev, { role: 'user', text: msg }]);
+    setBusy('chat');
+    try {
+      if (githubToken) {
+        try {
+          const sys = `Edit the given Town Story script and plan.json according to the user's request. Available characters: ${CAST_LIST.join(', ')}. Keep world_az: true, >=4.5 stud spacing, and expressive faces (sad, cry, shock, blushing, love, laugh). Return ONLY JSON {"reply": "...", "script": "...", "plan": {...}}.`;
+          const res = await callGitHubModels([
+            { role: 'system', content: sys },
+            { role: 'user', content: `Current script:\n${scriptTxt}\n\nCurrent plan:\n${planJson}\n\nUser edit: ${msg}` },
+          ]);
+          if (res.script) setScriptTxt(res.script);
+          if (res.plan) setPlanJson(JSON.stringify(res.plan, null, 2));
+          setChatLog((prev) => [...prev, { role: 'ai', text: res.reply || 'Updated script & plan.json!' }]);
+          setBusy('');
+          return;
+        } catch {
+          /* local edit fallback */
+        }
+      }
+      // Local character-add / edit fallback
+      const parsed = JSON.parse(planJson);
+      const added: string[] = [];
+      CAST_LIST.forEach((c) => {
+        const short = c.replace('_c', '');
+        if (msg.toLowerCase().includes(c) || msg.toLowerCase().includes(short)) {
+          if (!parsed.cast[short]) {
+            parsed.cast[short] = c;
+            if (parsed.beats?.[0]?.place) {
+              parsed.beats[0].place[short] = [6.5 + Object.keys(parsed.beats[0].place).length * 2, 0, 15];
+            }
+            added.push(c);
+          }
+        }
+      });
+      setPlanJson(JSON.stringify(parsed, null, 2));
+      const reply = added.length
+        ? `Added ${added.join(', ')} to cast & beat 0!`
+        : 'Updated plan! (Connect a GitHub Token in YOU for full AI natural-language edits.)';
+      setChatLog((prev) => [...prev, { role: 'ai', text: reply }]);
+    } catch (e) {
+      setChatLog((prev) => [...prev, { role: 'ai', text: `Edit error: ${(e as Error).message}` }]);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const dispatchWorkflow = async (workflowFile: string, label: string) => {
     if (!githubToken) {
       setTab('you');
       setStatusMsg('Connect your GitHub Token & Roblox API Key in the YOU tab first.');
       return;
     }
-    setBusy('render');
+    setBusy(workflowFile);
     setStatusMsg('');
     try {
       JSON.parse(planJson);
-      setPipelineStep(2); // Clone town-story-engine on runner
-      const headers = {
-        Authorization: `Bearer ${githubToken}`,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json',
-      };
+      setPipelineStep(2);
       const r = await fetch(
-        `https://api.github.com/repos/${githubRepo}/actions/workflows/story-45s-render.yml/dispatches`,
-        { method: 'POST', headers, body: JSON.stringify({ ref: 'main' }) }
+        `https://api.github.com/repos/${githubRepo}/actions/workflows/${workflowFile}/dispatches`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${githubToken}`,
+            Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ref: 'main' }),
+        }
       );
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       setPipelineStep(5);
-      setStatusMsg('Dispatched GitHub Actions: cloning town-story-engine, fetching Roblox assets, checking frames, and rendering in Blender!');
+      setStatusMsg(`${label} started on GitHub Actions! Check EXPLORE tab for live status.`);
       setTimeout(loadRuns, 3000);
     } catch (e) {
-      setStatusMsg(`Render failed: ${(e as Error).message}`);
+      setStatusMsg(`Dispatch failed: ${(e as Error).message}`);
     } finally {
       setBusy('');
     }
@@ -246,7 +313,7 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
 
       {tab === 'create' && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>AI Story + GitHub Blender Pipeline</h3>
+          <h3 style={{ marginTop: 0 }}>AI Story + Beta Still + Blender Render</h3>
           <label>1. Your Story Idea</label>
           <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Type your story idea..." />
           <label>Duration</label>
@@ -254,6 +321,21 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
             <option value="18">18 seconds (7 beats)</option>
             <option value="45">45 seconds (13 beats)</option>
           </select>
+
+          <label>Characters (tap to add/remove)</label>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+            {CAST_LIST.map((c) => (
+              <button
+                type="button"
+                key={c}
+                className="pill"
+                style={{ cursor: 'pointer', background: selectedCast.includes(c) ? '#c6ff00' : '#fff' }}
+                onClick={() => toggleCast(c)}
+              >
+                {selectedCast.includes(c) ? `✓ ${c}` : `+ ${c}`}
+              </button>
+            ))}
+          </div>
 
           <button className="cta" style={{ marginBottom: 10 }} onClick={handleGenerateWithAI} disabled={Boolean(busy)}>
             {busy === 'ai' ? 'AI Writing Script & Plan...' : '1. Generate Script & Plan with AI'}
@@ -264,9 +346,43 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
               <label>Generated script.txt</label>
               <textarea value={scriptTxt} onChange={(e) => setScriptTxt(e.target.value)} />
               <label>Generated plan.json (with faces2.zip & world_az)</label>
-              <textarea style={{ fontFamily: 'monospace', fontSize: '0.78rem', minHeight: 120 }} value={planJson} onChange={(e) => setPlanJson(e.target.value)} />
-              <button className="cta" onClick={handleTriggerBlenderRender} disabled={Boolean(busy)}>
-                {busy === 'render' ? 'Dispatching...' : '2. Clone Repo, Fetch Roblox Assets & Render'}
+              <textarea style={{ fontFamily: 'monospace', fontSize: '0.78rem', minHeight: 110 }} value={planJson} onChange={(e) => setPlanJson(e.target.value)} />
+
+              <div style={{ border: '2px solid #111', borderRadius: 12, padding: 10, background: '#f4f5ec', marginBottom: 12 }}>
+                <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: 6 }}>💬 Normal AI Chat — Edit Video / Add Characters</strong>
+                {chatLog.map((m, idx) => (
+                  <div key={idx} style={{ fontSize: '0.8rem', marginBottom: 4 }}>
+                    <b>{m.role === 'user' ? 'You:' : 'AI:'}</b> {m.text}
+                  </div>
+                ))}
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <input
+                    style={{ marginBottom: 0, background: '#fff' }}
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder='e.g. "add mayor_c and make kip sad"'
+                  />
+                  <button className="pill" style={{ cursor: 'pointer', whiteSpace: 'nowrap' }} onClick={handleChatEdit} disabled={Boolean(busy)}>
+                    {busy === 'chat' ? '...' : 'Send'}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                className="cta sec"
+                style={{ marginBottom: 8 }}
+                onClick={() => dispatchWorkflow('render-blender.yml', 'BETA Single Still Render')}
+                disabled={Boolean(busy)}
+              >
+                {busy === 'render-blender.yml' ? 'Starting Still...' : '🧪 BETA TEST: Render 1 Still Only (~45s)'}
+              </button>
+
+              <button
+                className="cta"
+                onClick={() => dispatchWorkflow('story-45s-render.yml', 'Full Parallel Video Render')}
+                disabled={Boolean(busy)}
+              >
+                {busy === 'story-45s-render.yml' ? 'Dispatching...' : '2. Render Full Video on GitHub Actions'}
               </button>
             </>
           )}
@@ -276,7 +392,7 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
             <div className={`step ${pipelineStep >= 2 ? 'done' : ''}`}>2. GitHub Actions clones CocajolaOffical/town-story-engine</div>
             <div className={`step ${pipelineStep >= 3 ? 'done' : ''}`}>3. Fetch Roblox assets (ROBLOX_API_KEY) + faces2.zip</div>
             <div className={`step ${pipelineStep >= 4 ? 'done' : ''}`}>4. Frame check + Contact sheet</div>
-            <div className={`step ${pipelineStep >= 5 ? 'done' : ''}`}>5. Parallel Blender EEVEE render → out.mp4</div>
+            <div className={`step ${pipelineStep >= 5 ? 'done' : ''}`}>5. Blender EEVEE render → Still / out.mp4</div>
           </div>
           {statusMsg && <div className="msg" style={{ display: 'block' }}>{statusMsg}</div>}
         </div>
