@@ -15,8 +15,10 @@ interface ChatSession {
   title: string;
   messages: ChatMsg[];
   storySummary: string;
+  storyLines?: string[];
   planInternal: string;
   cast: string[];
+  customIds?: string;
   step: number; // 1..5 pinpoint current step
   editingVideoTitle?: string;
 }
@@ -59,6 +61,15 @@ interface WorkflowRun {
   name: string;
   status: string;
   conclusion: string | null;
+  html_url?: string;
+  display_title?: string;
+}
+
+interface ReleaseMedia {
+  tag_name: string;
+  name: string;
+  mp4Url?: string;
+  imageUrl?: string;
 }
 
 const CHARACTERS = [
@@ -178,8 +189,19 @@ export function App() {
   const [busy, setBusy] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
+  const [releases, setReleases] = useState<Record<string, ReleaseMedia>>({});
+  const [liveJobSummary, setLiveJobSummary] = useState('');
+  const [showScriptPreview, setShowScriptPreview] = useState(false);
 
   const active = sessions.find((s) => s.id === activeId) || sessions[0];
+
+  const toBase64Utf8 = (str: string) => btoa(unescape(encodeURIComponent(str)));
+
+  const parseCustomCast = (rawText: string) => {
+    const matches = (rawText || '').match(/\b\d{6,15}\b/g) || [];
+    const uniq = Array.from(new Set(matches));
+    return uniq.map((id, idx) => ({ name: `custom_${idx + 1}`, asset_id: Number(id) }));
+  };
 
   useEffect(() => {
     localStorage.setItem('ts_chats', JSON.stringify(sessions));
@@ -224,9 +246,55 @@ export function App() {
     const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
     if (githubToken) headers.Authorization = `Bearer ${githubToken}`;
     try {
-      const r = await fetch(`https://api.github.com/repos/${githubRepo}/actions/runs?per_page=6`, { headers });
-      const d = await r.json();
-      setRuns(d.workflow_runs || []);
+      const [runsRes, relRes] = await Promise.all([
+        fetch(`https://api.github.com/repos/${githubRepo}/actions/runs?per_page=8`, { headers }),
+        fetch(`https://api.github.com/repos/${githubRepo}/releases?per_page=12`, { headers }),
+      ]);
+      const runsData = await runsRes.json();
+      const wfRuns: WorkflowRun[] = runsData.workflow_runs || [];
+      setRuns(wfRuns);
+
+      if (relRes.ok) {
+        const relList = await relRes.json();
+        const map: Record<string, ReleaseMedia> = {};
+        if (Array.isArray(relList)) {
+          for (const rel of relList) {
+            const assets = Array.isArray(rel.assets) ? rel.assets : [];
+            const mp4 = assets.find((a: { name: string }) => a.name.endsWith('.mp4'));
+            const img = assets.find((a: { name: string }) => /\.(png|jpg|jpeg)$/i.test(a.name));
+            map[rel.tag_name] = {
+              tag_name: rel.tag_name,
+              name: rel.name || rel.tag_name,
+              mp4Url: mp4?.browser_download_url,
+              imageUrl: img?.browser_download_url,
+            };
+          }
+        }
+        setReleases(map);
+      }
+
+      const activeRun = wfRuns.find((r) => r.status === 'in_progress' || r.status === 'queued');
+      if (activeRun) {
+        try {
+          const jobsRes = await fetch(`https://api.github.com/repos/${githubRepo}/actions/runs/${activeRun.id}/jobs?per_page=30`, { headers });
+          if (jobsRes.ok) {
+            const jobsData = await jobsRes.json();
+            const jobs = jobsData.jobs || [];
+            const doneCount = jobs.filter((j: { status: string }) => j.status === 'completed').length;
+            const runningJob = jobs.find((j: { status: string }) => j.status === 'in_progress');
+            setLiveJobSummary(
+              `⚡ Rendering "${activeRun.name}": ${doneCount}/${jobs.length} jobs done` +
+              (runningJob ? ` · Running: ${runningJob.name}` : ' · Starting...')
+            );
+            const pctStep = doneCount === 0 ? 2 : doneCount < jobs.length ? 4 : 5;
+            updateActive({ step: pctStep });
+          }
+        } catch {
+          setLiveJobSummary(`⚡ "${activeRun.name}" is ${activeRun.status}...`);
+        }
+      } else {
+        setLiveJobSummary('');
+      }
     } catch {
       /* ignore */
     }
@@ -236,6 +304,13 @@ export function App() {
     verifyGitHub();
     loadRuns();
   }, []);
+
+  useEffect(() => {
+    const hasActive = runs.some((r) => r.status === 'in_progress' || r.status === 'queued');
+    if (!hasActive) return;
+    const t = setInterval(loadRuns, 6000);
+    return () => clearInterval(t);
+  }, [runs, githubRepo, githubToken]);
 
   const startNewChat = (idea = '') => {
     const s = newSession(idea);
@@ -307,6 +382,93 @@ export function App() {
     updateActive({ cast: next });
   };
 
+  const generateStoryWithAI = async (msgs: ChatMsg[], latestUserText: string, customIdsStr: string) => {
+    const activeApiKey = aiKey || (aiProvider === 'github' ? githubToken : '');
+    if (!activeApiKey || !aiUrl) return null;
+
+    const customCast = parseCustomCast(`${customIdsStr} ${latestUserText}`);
+    const roleMap: Record<string, string> = {};
+    if (active.cast.includes('kip_c')) roleMap.kip = 'kip_c';
+    if (active.cast.includes('leo_c')) roleMap.leo = 'leo_c';
+    if (active.cast.includes('mia')) roleMap.maya = 'mia';
+    if (active.cast.includes('milo_c')) roleMap.milo = 'milo_c';
+    if (active.cast.includes('dad_c')) roleMap.dad = 'dad_c';
+    if (active.cast.includes('mom_c')) roleMap.mom = 'mom_c';
+    if (active.cast.includes('mayor_c')) roleMap.mayor = 'mayor_c';
+    if (active.cast.includes('police_c')) roleMap.police = 'police_c';
+    customCast.forEach((c) => { roleMap[c.name] = c.name; });
+    if (Object.keys(roleMap).length === 0) {
+      roleMap.kip = 'kip_c';
+      roleMap.maya = 'mia';
+    }
+
+    const sysPrompt = `You are a real Roblox Story Director writing BOTH a friendly chat reply AND a valid 3D animation blueprint.
+Return ONLY valid JSON with these exact keys:
+{
+  "chat_reply": "Friendly plain-English reply explaining the story & emotions you wrote (NO JSON or code in chat_reply!).",
+  "story_lines": ["Line 1 narration...", "Line 2...", "Line 3...", "Line 4...", "Line 5...", "Line 6..."],
+  "plan": {
+    "cast": ${JSON.stringify(roleMap)},
+    "beats": [
+      {
+        "text": "Exact line 1 narration",
+        "set": "school_front",
+        "place": {"kip": [-9.5, 0.4, -70], "maya": [3.5, 0.4, 10]},
+        "do": [
+          {"who": "kip", "do": "run", "to": [-3.0, 0.4], "at": "w0"},
+          {"who": "kip", "do": "face", "face": "shock", "at": "w3"},
+          {"who": "maya", "do": "wave", "at": "w2"},
+          {"who": "maya", "do": "face", "face": "laugh", "at": "w4"}
+        ],
+        "shots": [
+          {"at": "w0", "on": "kip", "size": "medium", "height": "chest", "az": -15, "world_az": true, "follow": true}
+        ]
+      }
+    ]
+  }
+}
+Rules for plan:
+- Write 6 to 8 punchy beats (or update the existing story if editing "${active.editingVideoTitle || ''}").
+- Valid sets ONLY: school_front, school_hall, cafeteria, park, driveway.
+- Valid faces ONLY (from user's Roblox faces2 pack): neutral, sad, cry, happy, laugh, grin, joy, shock, scream, worried, nervous, smug, angry, furious, dizzy, blushing, love. Never keep characters stuck on neutral; swap expressive faces!
+- Space actors at least 5 studs apart in place [x, y, yaw] (e.g. [-3.5,0,-10] and [3.5,0,10]).
+- Beat 1 MUST have fast motion at "w0" (run, sink, or pop).
+- Always set "world_az": true on any shots.`;
+
+    const resp = await fetch(aiUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${activeApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: aiModel || 'gpt-4o-mini',
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: sysPrompt },
+          ...(active.planInternal ? [{ role: 'system', content: `Previous story plan to update if requested: ${active.planInternal.slice(0, 3500)}` }] : []),
+          ...msgs.map((m) => ({
+            role: m.role === 'ai' ? 'assistant' : 'user',
+            content: m.text,
+          })),
+        ],
+      }),
+    });
+    if (!resp.ok) throw new Error(`AI HTTP ${resp.status}`);
+    const d = await resp.json();
+    const rawContent = d.choices?.[0]?.message?.content || '';
+    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawContent);
+    const lines: string[] = Array.isArray(parsed.story_lines)
+      ? parsed.story_lines
+      : (parsed.plan?.beats || []).map((b: { text?: string }) => b.text || '').filter(Boolean);
+    return {
+      reply: parsed.chat_reply || `Wrote a ${lines.length}-scene story! Check the Written Story below and tap Render!`,
+      storyLines: lines,
+      planJson: parsed.plan ? JSON.stringify(parsed.plan) : '',
+    };
+  };
+
   const sendMessage = async (overrideText?: string) => {
     const text = (overrideText ?? chatInput).trim();
     if (!text) return;
@@ -320,53 +482,45 @@ export function App() {
     setBusy('chat');
 
     const activeApiKey = aiKey || (aiProvider === 'github' ? githubToken : '');
-    try {
-      if (activeApiKey && aiUrl) {
-        try {
-          const resp = await fetch(aiUrl, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${activeApiKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              model: aiModel || 'gpt-4o-mini',
-              messages: [
-                {
-                  role: 'system',
-                  content: active.editingVideoTitle
-                    ? `You are a creative Roblox video editor helping upgrade "${active.editingVideoTitle}" to be 100% cooler. Speak in simple everyday English (no code). Suggest punchy visual upgrades, facial expressions (shock, laugh, love, furious), and characters (${active.cast.join(', ')}) in 2-4 short sentences.`
-                    : `You are a friendly Roblox story assistant. Speak in simple, clear, everyday English with NO code or technical words. Help the user write or update their short story with characters (${active.cast.join(', ')}). Keep replies short (2-4 sentences).`,
-                },
-                ...nextMsgs.map((m) => ({
-                  role: m.role === 'ai' ? 'assistant' : 'user',
-                  content: m.text,
-                })),
-              ],
-            }),
-          });
-          if (resp.ok) {
-            const d = await resp.json();
-            const reply = d.choices?.[0]?.message?.content || 'Got it! Your story is updated and ready to render.';
-            updateActive({
-              messages: [...nextMsgs, { role: 'ai', text: reply }],
-              storySummary: text,
-              step: 2,
-            });
-            setBusy('');
-            return;
-          }
-        } catch {
-          /* fall back to friendly offline reply */
-        }
-      }
-
-      // Simple natural fallback
-      const reply = `Got it! I updated your story with "${text}" using ${active.cast.length} characters. Tap "Test 1 Picture" to preview, or "Create Full Video" whenever you're ready!`;
+    if (!activeApiKey) {
       updateActive({
-        messages: [...nextMsgs, { role: 'ai', text: reply }],
+        messages: [
+          ...nextMsgs,
+          {
+            role: 'ai',
+            text: '⚠️ No AI key connected yet! Paste your free GitHub Key in Settings (or any AI key under 🔌 Connector) so the real AI model can talk with you and write the full story & scenes.',
+          },
+        ],
         storySummary: text,
-        step: 2,
+      });
+      setBusy('');
+      return;
+    }
+
+    try {
+      const res = await generateStoryWithAI(nextMsgs, text, active.customIds || '');
+      if (res && res.planJson) {
+        updateActive({
+          messages: [...nextMsgs, { role: 'ai', text: res.reply }],
+          storyLines: res.storyLines,
+          planInternal: res.planJson,
+          storySummary: text,
+          step: 2,
+        });
+      } else {
+        throw new Error('Empty AI plan');
+      }
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Connection failed';
+      updateActive({
+        messages: [
+          ...nextMsgs,
+          {
+            role: 'ai',
+            text: `❌ AI model could not respond (${msg}). Check your key/model in 🔌 Connector or Settings and try again.`,
+          },
+        ],
+        storySummary: text,
       });
     } finally {
       setBusy('');
@@ -413,13 +567,56 @@ export function App() {
     }
     if (!githubToken) {
       setTab('you');
-      setStatusMsg('First connect your GitHub account using the 3 easy steps below.');
+      setStatusMsg('First connect your GitHub key in Settings so GitHub Actions can start rendering.');
       return;
     }
+
     setBusy(workflowFile);
-    setStatusMsg('');
+    setStatusMsg(isBeta ? 'Preparing Beta 1-Picture still on GitHub Actions...' : 'Sending your AI story script to GitHub Actions...');
     updateActive({ step: 2 });
+
     try {
+      const customCast = parseCustomCast(`${active.customIds || ''} ${active.storySummary}`);
+      const customCastJson = customCast.length ? JSON.stringify(customCast) : '';
+
+      let inputs: Record<string, string> = {};
+      if (isBeta) {
+        inputs = {
+          story_prompt: active.storySummary || active.title || 'Boy & Girl Preview',
+          char_left: customCast[0]?.name || active.cast[0] || 'kip_c',
+          char_right: customCast[1]?.name || active.cast[1] || 'mia',
+          face_left: 'shock',
+          face_right: 'love',
+          set_name: 'school_front',
+          custom_cast_json: customCastJson,
+        };
+      } else {
+        let planJsonStr = active.planInternal;
+        const activeApiKey = aiKey || (aiProvider === 'github' ? githubToken : '');
+        if (!planJsonStr && activeApiKey) {
+          setStatusMsg('Asking AI to write scenes & faces before rendering...');
+          try {
+            const generated = await generateStoryWithAI(active.messages, active.storySummary || active.title, active.customIds || '');
+            if (generated?.planJson) {
+              planJsonStr = generated.planJson;
+              updateActive({
+                storyLines: generated.storyLines,
+                planInternal: planJsonStr,
+                messages: [...active.messages, { role: 'ai', text: generated.reply }],
+              });
+            }
+          } catch {
+            /* runner prepare_dynamic_story.py builds a clean 4-beat story from story_prompt */
+          }
+        }
+        inputs = {
+          story_title: active.title || 'Town Story Video',
+          story_prompt: active.storySummary || active.messages[active.messages.length - 1]?.text || 'In this town story',
+          plan_json_b64: planJsonStr ? toBase64Utf8(planJsonStr) : '',
+          custom_cast_json: customCastJson,
+        };
+      }
+
       const r = await fetch(
         `https://api.github.com/repos/${githubRepo}/actions/workflows/${workflowFile}/dispatches`,
         {
@@ -429,28 +626,31 @@ export function App() {
             Accept: 'application/vnd.github+json',
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ ref: 'main' }),
+          body: JSON.stringify({ ref: 'main', inputs }),
         }
       );
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (!r.ok) {
+        const errBody = await r.text().catch(() => '');
+        throw new Error(`HTTP ${r.status} ${errBody.slice(0, 120)}`);
+      }
       if (!isOwner) {
         setFreeLeft((prev) => Math.max(0, prev - 1));
         if (user && db) {
           updateDoc(doc(db, 'users', user.uid), { freeVideosLeft: increment(-1) }).catch(() => {});
         }
       }
-      updateActive({ step: 4 });
+      updateActive({ step: 3 });
       setStatusMsg(
         isBeta
-          ? 'Beta Test started! Creating 1 preview picture (~45 seconds). Check the Gallery tab!'
-          : 'Full video render started! All scenes are rendering now (~4 minutes). Check the Gallery tab!'
+          ? '🚀 Real GitHub Actions still render started! Watching live progress below (~45-90s).'
+          : '🚀 Real GitHub Actions video render started! All scenes & faces2 emotions are rendering in parallel—watch live status below or in Gallery!'
       );
       setTimeout(() => {
-        updateActive({ step: 5 });
         loadRuns();
-      }, 3000);
-    } catch {
-      setStatusMsg('Could not start render. Check your GitHub connection in the Connect tab.');
+      }, 2500);
+    } catch (e: unknown) {
+      const m = e instanceof Error ? e.message : 'Dispatch error';
+      setStatusMsg(`Could not start GitHub Actions render (${m}). Check your GitHub key has "repo" + "workflow" permissions.`);
     } finally {
       setBusy('');
     }
@@ -617,9 +817,32 @@ export function App() {
             </div>
           </div>
 
+          {active.storyLines && active.storyLines.length > 0 && (
+            <div className="guide-box" style={{ marginBottom: 12, background: '#f0ffe4' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>📝 AI Written Story ({active.storyLines.length} scenes)</strong>
+                <button
+                  type="button"
+                  className="pill"
+                  style={{ cursor: 'pointer', fontSize: '0.74rem' }}
+                  onClick={() => setShowScriptPreview((v) => !v)}
+                >
+                  {showScriptPreview ? 'Hide Script' : 'Read Story'}
+                </button>
+              </div>
+              {showScriptPreview && (
+                <ol style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: '0.84rem' }}>
+                  {active.storyLines.map((line, i) => (
+                    <li key={i} style={{ marginBottom: 4 }}>{line}</li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          )}
+
           {/* Characters */}
           <label>Pick Characters</label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
             {CHARACTERS.map((c) => (
               <button
                 type="button"
@@ -633,8 +856,20 @@ export function App() {
             ))}
           </div>
 
+          <label>Add Custom Roblox Character IDs (optional — built via ROBLOX_API_KEY)</label>
+          <input
+            value={active.customIds || ''}
+            onChange={(e) => updateActive({ customIds: e.target.value })}
+            placeholder="e.g. 140471849933649"
+          />
+
           {/* Pin-point Step Progress */}
           <label>Where You Are Right Now (Pin-Point Steps)</label>
+          {liveJobSummary && (
+            <div className="guide-box" style={{ marginBottom: 8, background: '#efe8ff', fontWeight: 700 }}>
+              {liveJobSummary}
+            </div>
+          )}
           <div style={{ marginBottom: 12 }}>
             {PIPELINE_STEPS.map((st) => {
               const cls = active.step > st.num ? 'step done' : active.step === st.num ? 'step active' : 'step';
@@ -661,7 +896,7 @@ export function App() {
             onClick={() => triggerRender('story-45s-render.yml', false)}
             disabled={Boolean(busy)}
           >
-            {busy === 'story-45s-render.yml' ? 'Starting Video...' : '🎬 Create Full Story Video (Free)'}
+            {busy === 'story-45s-render.yml' ? 'Starting Video...' : active.editingVideoTitle ? '🎬 Re-Render Improved Video (Free)' : '🎬 Create Full Story Video (Free)'}
           </button>
           {statusMsg && <div className="msg">{statusMsg}</div>}
         </div>
@@ -670,6 +905,11 @@ export function App() {
       {tab === 'explore' && (
         <div className="panel">
           <h3 style={{ marginTop: 0 }}>Preview Gallery & Edit Videos</h3>
+          {liveJobSummary && (
+            <div className="guide-box" style={{ marginBottom: 12, background: '#efe8ff', fontWeight: 700 }}>
+              {liveJobSummary}
+            </div>
+          )}
           <div style={{ border: '2px solid #111', borderRadius: 14, padding: 10, background: '#fafaf4', marginBottom: 14 }}>
             <img src="./frames/contact_sheet.jpg" alt="Story Contact Sheet" style={{ width: '100%', borderRadius: 10, border: '2px solid #111', marginBottom: 8 }} />
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -681,7 +921,7 @@ export function App() {
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong>Every Generated Video</strong>
+            <strong>Every Generated Video & Render</strong>
             <button className="pill" style={{ cursor: 'pointer' }} onClick={loadRuns}>Refresh</button>
           </div>
           {runs.length === 0 && (
@@ -689,21 +929,52 @@ export function App() {
               Your rendered videos will appear here. Tap "Edit in Chat" on any video to upgrade it!
             </p>
           )}
-          {runs.map((r) => (
-            <div key={r.id} style={{ padding: '10px 0', borderBottom: '1px solid #ddd', fontSize: '0.84rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <div>
-                <div><b>{r.name}</b></div>
-                <div style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>{r.status} {r.conclusion ? `(${r.conclusion})` : ''}</div>
+          {runs.map((r) => {
+            const rel = releases[`run-${r.id}`];
+            return (
+              <div key={r.id} style={{ padding: '12px 0', borderBottom: '1px solid #ddd', fontSize: '0.84rem' }}>
+                {rel?.mp4Url && (
+                  <video
+                    controls
+                    playsInline
+                    poster={rel.imageUrl}
+                    src={rel.mp4Url}
+                    style={{ width: '100%', borderRadius: 12, border: '2px solid #111', marginBottom: 8, background: '#000' }}
+                  />
+                )}
+                {!rel?.mp4Url && rel?.imageUrl && (
+                  <img
+                    src={rel.imageUrl}
+                    alt={r.name}
+                    style={{ width: '100%', borderRadius: 12, border: '2px solid #111', marginBottom: 8 }}
+                  />
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div>
+                    <div><b>{rel?.name || r.display_title || r.name}</b></div>
+                    <div style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>
+                      {r.status === 'completed' ? `✅ ${r.conclusion || 'done'}` : `⏳ ${r.status}`}
+                      {r.html_url && (
+                        <>
+                          {' · '}
+                          <a href={r.html_url} target="_blank" rel="noreferrer" style={{ color: '#5c2ee6', fontWeight: 700 }}>
+                            View Actions Log
+                          </a>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    className="pill"
+                    style={{ cursor: 'pointer', background: '#c6ff00', whiteSpace: 'nowrap' }}
+                    onClick={() => openVideoEditChat(rel?.name || `${r.name} #${r.id}`)}
+                  >
+                    ✨ Edit in Chat
+                  </button>
+                </div>
               </div>
-              <button
-                className="pill"
-                style={{ cursor: 'pointer', background: '#c6ff00', whiteSpace: 'nowrap' }}
-                onClick={() => openVideoEditChat(`${r.name} #${r.id}`)}
-              >
-                ✨ Edit in Chat
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
