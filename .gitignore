@@ -1,0 +1,8 @@
+node_modules/
+web/node_modules/
+web/dist/
+functions/node_modules/
+functions/lib/
+android/
+.env
+.env.local
