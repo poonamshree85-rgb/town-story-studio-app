@@ -42,7 +42,7 @@ const AI_PRESETS: Record<string, { label: string; url: string; model: string }> 
   gemini: {
     label: 'Google Gemini API',
     url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    model: 'gemini-3.8-flash',
+    model: 'gemini-3.5-flash-lite',
   },
   openrouter: {
     label: 'OpenRouter API',
@@ -128,7 +128,7 @@ export function App() {
     () => localStorage.getItem('ts_ai_key') || import.meta.env.VITE_GEMINI_API_KEY || ''
   );
   const [aiModel, setAiModel] = useState(
-    () => localStorage.getItem('ts_ai_model') || (import.meta.env.VITE_GEMINI_API_KEY ? 'gemini-3.8-flash' : AI_PRESETS.github.model)
+    () => localStorage.getItem('ts_ai_model') || (import.meta.env.VITE_GEMINI_API_KEY ? 'gemini-3.5-flash-lite' : AI_PRESETS.github.model)
   );
   const [showConnectorBox, setShowConnectorBox] = useState(false);
   const [connectorStatus, setConnectorStatus] = useState('');
