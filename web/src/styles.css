@@ -23,9 +23,7 @@ body {
   border-bottom: 2px solid var(--ink);
   position: sticky; top: 0; z-index: 20;
 }
-
 .brand { font-weight: 900; font-size: 1.15rem; letter-spacing: -0.02em; }
-
 .pill {
   background: var(--lime); border: 2px solid var(--ink);
   border-radius: 999px; padding: 4px 10px; font-size: 0.76rem; font-weight: 800;
@@ -37,22 +35,18 @@ body {
   border-radius: 22px; padding: 18px 14px 20px;
   box-shadow: 0 5px 0 var(--ink);
 }
-
 .headline {
   font-size: 1.6rem; font-weight: 900; line-height: 1.15;
   color: var(--white); text-transform: uppercase; margin: 0 0 16px;
 }
-
 .hl-lime {
   background: var(--lime); color: var(--ink);
   padding: 2px 8px; display: inline-block; margin: 2px 0;
 }
-
 .cards-fan {
   display: flex; justify-content: center; align-items: center;
   position: relative; height: 225px; margin: 6px 0 18px;
 }
-
 .vcard {
   width: 124px; height: 195px; border-radius: 16px;
   border: 3px solid var(--ink); position: absolute; overflow: hidden;
@@ -78,8 +72,7 @@ body {
 .cta:active { transform: translateY(2px); box-shadow: 0 2px 0 var(--ink); }
 .cta.sec { background: var(--white); }
 .cta:disabled { opacity: 0.55; cursor: not-allowed; }
-
-.sub { text-align: center; font-weight: 700; font-size: 0.88rem; margin: 10px 0 14px; color: var(--ink); }
+.sub { text-align: center; font-weight: 800; font-size: 0.9rem; margin: 10px 0 14px; color: var(--ink); }
 .sec-lbl { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.14em; margin-bottom: 10px; }
 
 .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
@@ -96,20 +89,50 @@ body {
   border-radius: 18px; padding: 16px; box-shadow: 0 4px 0 var(--ink);
 }
 
-label { display: block; font-size: 0.8rem; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+label { display: block; font-size: 0.82rem; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
 input, textarea, select {
   width: 100%; border: 2px solid var(--ink); border-radius: 10px;
-  padding: 9px 10px; font-family: inherit; font-size: 0.9rem; margin-bottom: 10px;
+  padding: 10px; font-family: inherit; font-size: 0.9rem; margin-bottom: 10px;
   background: var(--cream); color: var(--ink);
 }
-textarea { min-height: 88px; resize: vertical; }
 
+/* Pin-point step tracker */
 .step {
-  display: flex; align-items: center; gap: 8px;
-  padding: 7px 10px; border: 2px solid var(--ink); border-radius: 10px;
-  margin-bottom: 6px; font-size: 0.82rem; font-weight: 700; background: var(--cream);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 12px; border: 2px solid var(--ink); border-radius: 12px;
+  margin-bottom: 7px; font-size: 0.84rem; font-weight: 700; background: var(--cream);
 }
+.step.active { background: #e8ddff; border-width: 2.5px; }
 .step.done { background: var(--lime); }
+
+/* ChatGPT-like chat area */
+.chat-wrap {
+  border: 2.5px solid var(--ink); border-radius: 14px;
+  background: var(--cream); padding: 10px; margin-bottom: 12px;
+}
+.chat-scroll {
+  max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px;
+}
+.bubble {
+  max-width: 85%; padding: 9px 12px; border-radius: 14px;
+  border: 2px solid var(--ink); font-size: 0.88rem; font-weight: 600;
+}
+.bubble.user { align-self: flex-end; background: var(--purple); color: var(--white); }
+.bubble.ai { align-self: flex-start; background: var(--white); color: var(--ink); }
+
+.history-item {
+  padding: 8px 10px; border: 2px solid var(--ink); border-radius: 10px;
+  background: var(--cream); margin-bottom: 6px; cursor: pointer;
+  display: flex; justify-content: space-between; align-items: center; font-size: 0.84rem; font-weight: 700;
+}
+.history-item.active { background: var(--lime); }
+
+.guide-box {
+  background: var(--cream); border: 2px solid var(--ink); border-radius: 12px;
+  padding: 12px; margin-bottom: 12px; font-size: 0.85rem;
+}
+.guide-box ol { margin: 6px 0 0 18px; padding: 0; }
+.guide-box li { margin-bottom: 4px; }
 
 .bnav {
   position: fixed; bottom: 0; left: 0; right: 0; height: 70px;

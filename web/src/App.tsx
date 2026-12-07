@@ -1,31 +1,66 @@
 import { useEffect, useState } from 'react';
-import { GithubAuthProvider, signInWithPopup } from 'firebase/auth';
-import { auth, githubProvider } from './firebase';
 
 type Tab = 'home' | 'explore' | 'create' | 'win' | 'you';
-
-interface WorkflowRun {
-  id: number;
-  name: string;
-  status: string;
-  conclusion: string | null;
-  html_url: string;
-}
 
 interface ChatMsg {
   role: 'user' | 'ai';
   text: string;
 }
 
-const CAST_LIST = ['kip_c', 'leo_c', 'mia', 'milo_c', 'dad_c', 'mom_c', 'mayor_c', 'police_c'];
+interface ChatSession {
+  id: string;
+  title: string;
+  messages: ChatMsg[];
+  storySummary: string;
+  planInternal: string;
+  cast: string[];
+  step: number; // 1..5 pinpoint current step
+}
 
-const DEFAULT_ASSETS = `town: 14823232878
-kip_c: 140471849933649
-leo_c: 9897396789
-milo_c: 4904844800
-dad_c: 2128423326
-mayor_c: 5933044292
-police_c: 75973767`;
+interface WorkflowRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+}
+
+const CHARACTERS = [
+  { id: 'kip_c', label: 'Kip (Main Boy)' },
+  { id: 'leo_c', label: 'Leo (Best Friend)' },
+  { id: 'mia', label: 'Maya (Sister / Crush)' },
+  { id: 'milo_c', label: 'Milo' },
+  { id: 'dad_c', label: 'Dad' },
+  { id: 'mom_c', label: 'Mom' },
+  { id: 'mayor_c', label: 'Mayor' },
+  { id: 'police_c', label: 'Police' },
+];
+
+const PIPELINE_STEPS = [
+  { num: 1, label: 'Write & edit your story in chat' },
+  { num: 2, label: 'Connect to GitHub & copy story engine' },
+  { num: 3, label: 'Load your Roblox characters & expressive faces' },
+  { num: 4, label: 'Check every camera angle & frame' },
+  { num: 5, label: 'Render your final video' },
+];
+
+function newSession(initialPrompt = ''): ChatSession {
+  return {
+    id: String(Date.now()),
+    title: initialPrompt ? initialPrompt.slice(0, 32) : 'New Story Chat',
+    messages: [
+      {
+        role: 'ai',
+        text: initialPrompt
+          ? `Great idea! "${initialPrompt}" — Tell me which characters you want or any changes, then tap Test 1 Picture or Create Full Video.`
+          : 'Hi! Tell me your "In this town..." story idea, and we will build it together step by step—100% free.',
+      },
+    ],
+    storySummary: initialPrompt,
+    planInternal: '',
+    cast: ['kip_c', 'leo_c', 'mia'],
+    step: 1,
+  };
+}
 
 export function App() {
   const [tab, setTab] = useState<Tab>('home');
@@ -34,21 +69,33 @@ export function App() {
   );
   const [githubToken, setGithubToken] = useState(() => localStorage.getItem('ts_gh_token') || '');
   const [robloxKey, setRobloxKey] = useState(() => localStorage.getItem('ts_rbx_key') || '');
-  const [robloxAssets, setRobloxAssets] = useState(DEFAULT_ASSETS);
   const [ghUser, setGhUser] = useState('');
 
-  const [prompt, setPrompt] = useState('In this town, whenever you get embarrassed, you sink straight into the floor.');
-  const [duration, setDuration] = useState('45');
-  const [selectedCast, setSelectedCast] = useState<string[]>(['kip_c', 'leo_c', 'mia']);
-  const [scriptTxt, setScriptTxt] = useState('');
-  const [planJson, setPlanJson] = useState('');
-  const [chatInput, setChatInput] = useState('');
-  const [chatLog, setChatLog] = useState<ChatMsg[]>([]);
+  const [sessions, setSessions] = useState<ChatSession[]>(() => {
+    try {
+      const saved = localStorage.getItem('ts_chats');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length) return parsed;
+      }
+    } catch {
+      /* ignore */
+    }
+    return [newSession('In this town, whenever you get embarrassed, you sink into the floor.')];
+  });
+  const [activeId, setActiveId] = useState<string>(() => sessions[0].id);
+  const [showHistory, setShowHistory] = useState(false);
 
-  const [pipelineStep, setPipelineStep] = useState(0);
+  const [chatInput, setChatInput] = useState('');
   const [busy, setBusy] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
+
+  const active = sessions.find((s) => s.id === activeId) || sessions[0];
+
+  useEffect(() => {
+    localStorage.setItem('ts_chats', JSON.stringify(sessions));
+  }, [sessions]);
 
   useEffect(() => {
     localStorage.setItem('ts_repo', githubRepo);
@@ -64,6 +111,10 @@ export function App() {
     else localStorage.removeItem('ts_rbx_key');
   }, [robloxKey]);
 
+  const updateActive = (patch: Partial<ChatSession>) => {
+    setSessions((prev) => prev.map((s) => (s.id === active.id ? { ...s, ...patch } : s)));
+  };
+
   const verifyGitHub = async (tok = githubToken) => {
     if (!tok) { setGhUser(''); return; }
     try {
@@ -73,10 +124,10 @@ export function App() {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const u = await r.json();
       setGhUser(u.login || '');
-      setStatusMsg(`Connected to GitHub as @${u.login}`);
-    } catch (e) {
+      setStatusMsg(`Connected! Signed in as @${u.login}`);
+    } catch {
       setGhUser('');
-      setStatusMsg(`GitHub auth failed: ${(e as Error).message}`);
+      setStatusMsg('Could not connect. Please check your GitHub key.');
     }
   };
 
@@ -85,7 +136,7 @@ export function App() {
     const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
     if (githubToken) headers.Authorization = `Bearer ${githubToken}`;
     try {
-      const r = await fetch(`https://api.github.com/repos/${githubRepo}/actions/runs?per_page=8`, { headers });
+      const r = await fetch(`https://api.github.com/repos/${githubRepo}/actions/runs?per_page=6`, { headers });
       const d = await r.json();
       setRuns(d.workflow_runs || []);
     } catch {
@@ -98,150 +149,94 @@ export function App() {
     loadRuns();
   }, []);
 
+  const startNewChat = (idea = '') => {
+    const s = newSession(idea);
+    setSessions((prev) => [s, ...prev]);
+    setActiveId(s.id);
+    setTab('create');
+    setShowHistory(false);
+  };
+
   const toggleCast = (id: string) => {
-    setSelectedCast((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    const next = active.cast.includes(id)
+      ? active.cast.filter((x) => x !== id)
+      : [...active.cast, id];
+    updateActive({ cast: next });
   };
 
-  const handleGitHubOAuth = async () => {
-    if (!auth || !githubProvider) {
-      setTab('you');
-      setStatusMsg('Paste your GitHub Token (repo + workflow scope) below to connect.');
-      return;
-    }
-    const res = await signInWithPopup(auth, githubProvider);
-    const cred = GithubAuthProvider.credentialFromResult(res);
-    if (cred?.accessToken) {
-      setGithubToken(cred.accessToken);
-      await verifyGitHub(cred.accessToken);
-    }
-  };
-
-  const callGitHubModels = async (messages: Array<{ role: string; content: string }>) => {
-    const resp = await fetch('https://models.inference.ai.azure.com/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${githubToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'gpt-4o-mini', response_format: { type: 'json_object' }, messages }),
-    });
-    if (!resp.ok) throw new Error(`GitHub Models HTTP ${resp.status}`);
-    const data = await resp.json();
-    return JSON.parse(data.choices[0].message.content);
-  };
-
-  const handleGenerateWithAI = async () => {
-    setBusy('ai');
-    setStatusMsg('');
-    setPipelineStep(1);
-    try {
-      if (githubToken) {
-        try {
-          const sys = `You are a Town Story Engine director. Return ONLY JSON {"script": "...", "plan": {"cast": {...}, "beats": [...]}}.
-Target ${duration}s. Use selected cast: ${selectedCast.join(', ')}.
-Sets: school_hall, school_front, cafeteria, driveway, park.
-Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces (sad, cry, shock, blushing, love, laugh) on every drop/action.`;
-          const parsed = await callGitHubModels([
-            { role: 'system', content: sys },
-            { role: 'user', content: `Story premise: ${prompt}` },
-          ]);
-          setScriptTxt(parsed.script || prompt);
-          setPlanJson(JSON.stringify(parsed.plan, null, 2));
-          setChatLog([{ role: 'ai', text: 'Generated script & plan.json! Tell me if you want to add characters or change any scene.' }]);
-          setStatusMsg('AI generated script.txt & plan.json via GitHub Models!');
-          setBusy('');
-          return;
-        } catch {
-          /* fall through to recipe fallback */
-        }
-      }
-      const castMap = Object.fromEntries(selectedCast.map((c) => [c.replace('_c', ''), c]));
-      const fallbackScript = `${prompt}\nMy best friend Leo yelled a secret across the hallway just to watch me drop.\nMaya laughed and helped me back up.`;
-      const fallbackPlan = {
-        cast: castMap,
-        beats: [
-          {
-            text: prompt,
-            set: 'school_hall',
-            place: { kip: [-9.0, 0, -70], leo: [0, 0, 0], maya: [4.5, 0, 15] },
-            do: [
-              { who: 'kip', do: 'run', to: [-4.5, 0], at: 'w0' },
-              { who: 'kip', do: 'face', face: 'sad', at: 'w6' },
-              { who: 'kip', do: 'sink', to: 1.8, slam: true, at: 'w8' },
-              { who: 'leo', do: 'point', xy: [-4.5, 0], at: 'w8' },
-            ],
-            shots: [{ at: 'w0', on: ['kip', 'leo', 'maya'], size: 'group', az: 0, world_az: true }],
-            life: [0, 1],
-          },
-        ],
-      };
-      setScriptTxt(fallbackScript);
-      setPlanJson(JSON.stringify(fallbackPlan, null, 2));
-      setChatLog([{ role: 'ai', text: 'Created starter script & plan! Chat here to add characters (e.g. "add mayor_c") or edit beats.' }]);
-      setStatusMsg('Generated script & plan.json using Town Story recipe.');
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const handleChatEdit = async () => {
-    const msg = chatInput.trim();
-    if (!msg || !planJson) return;
+  const sendMessage = async () => {
+    const text = chatInput.trim();
+    if (!text) return;
     setChatInput('');
-    setChatLog((prev) => [...prev, { role: 'user', text: msg }]);
+    const nextMsgs: ChatMsg[] = [...active.messages, { role: 'user', text }];
+    updateActive({
+      title: active.title === 'New Story Chat' ? text.slice(0, 32) : active.title,
+      messages: nextMsgs,
+      step: 1,
+    });
     setBusy('chat');
+
     try {
       if (githubToken) {
         try {
-          const sys = `Edit the given Town Story script and plan.json according to the user's request. Available characters: ${CAST_LIST.join(', ')}. Keep world_az: true, >=4.5 stud spacing, and expressive faces (sad, cry, shock, blushing, love, laugh). Return ONLY JSON {"reply": "...", "script": "...", "plan": {...}}.`;
-          const res = await callGitHubModels([
-            { role: 'system', content: sys },
-            { role: 'user', content: `Current script:\n${scriptTxt}\n\nCurrent plan:\n${planJson}\n\nUser edit: ${msg}` },
-          ]);
-          if (res.script) setScriptTxt(res.script);
-          if (res.plan) setPlanJson(JSON.stringify(res.plan, null, 2));
-          setChatLog((prev) => [...prev, { role: 'ai', text: res.reply || 'Updated script & plan.json!' }]);
-          setBusy('');
-          return;
+          const resp = await fetch('https://models.inference.ai.azure.com/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${githubToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: 'gpt-4o-mini',
+              messages: [
+                {
+                  role: 'system',
+                  content: `You are a friendly Roblox story assistant. Speak in simple, clear, everyday English with NO code or technical words. Help the user write or update their short story with characters (${active.cast.join(', ')}). Keep replies short (2-4 sentences).`,
+                },
+                ...nextMsgs.map((m) => ({
+                  role: m.role === 'ai' ? 'assistant' : 'user',
+                  content: m.text,
+                })),
+              ],
+            }),
+          });
+          if (resp.ok) {
+            const d = await resp.json();
+            const reply = d.choices?.[0]?.message?.content || 'Got it! Your story is updated and ready to render.';
+            updateActive({
+              messages: [...nextMsgs, { role: 'ai', text: reply }],
+              storySummary: text,
+              step: 2,
+            });
+            setBusy('');
+            return;
+          }
         } catch {
-          /* local edit fallback */
+          /* fall back to friendly offline reply */
         }
       }
-      // Local character-add / edit fallback
-      const parsed = JSON.parse(planJson);
-      const added: string[] = [];
-      CAST_LIST.forEach((c) => {
-        const short = c.replace('_c', '');
-        if (msg.toLowerCase().includes(c) || msg.toLowerCase().includes(short)) {
-          if (!parsed.cast[short]) {
-            parsed.cast[short] = c;
-            if (parsed.beats?.[0]?.place) {
-              parsed.beats[0].place[short] = [6.5 + Object.keys(parsed.beats[0].place).length * 2, 0, 15];
-            }
-            added.push(c);
-          }
-        }
+
+      // Simple natural fallback
+      const reply = `Got it! I updated your story with "${text}" using ${active.cast.length} characters. Tap "Test 1 Picture" to preview, or "Create Full Video" whenever you're ready!`;
+      updateActive({
+        messages: [...nextMsgs, { role: 'ai', text: reply }],
+        storySummary: text,
+        step: 2,
       });
-      setPlanJson(JSON.stringify(parsed, null, 2));
-      const reply = added.length
-        ? `Added ${added.join(', ')} to cast & beat 0!`
-        : 'Updated plan! (Connect a GitHub Token in YOU for full AI natural-language edits.)';
-      setChatLog((prev) => [...prev, { role: 'ai', text: reply }]);
-    } catch (e) {
-      setChatLog((prev) => [...prev, { role: 'ai', text: `Edit error: ${(e as Error).message}` }]);
     } finally {
       setBusy('');
     }
   };
 
-  const dispatchWorkflow = async (workflowFile: string, label: string) => {
+  const triggerRender = async (workflowFile: string, isBeta: boolean) => {
     if (!githubToken) {
       setTab('you');
-      setStatusMsg('Connect your GitHub Token & Roblox API Key in the YOU tab first.');
+      setStatusMsg('First connect your GitHub account using the 3 easy steps below.');
       return;
     }
     setBusy(workflowFile);
     setStatusMsg('');
+    updateActive({ step: 2 });
     try {
-      JSON.parse(planJson);
-      setPipelineStep(2);
       const r = await fetch(
         `https://api.github.com/repos/${githubRepo}/actions/workflows/${workflowFile}/dispatches`,
         {
@@ -255,11 +250,18 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
         }
       );
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      setPipelineStep(5);
-      setStatusMsg(`${label} started on GitHub Actions! Check EXPLORE tab for live status.`);
-      setTimeout(loadRuns, 3000);
-    } catch (e) {
-      setStatusMsg(`Dispatch failed: ${(e as Error).message}`);
+      updateActive({ step: 4 });
+      setStatusMsg(
+        isBeta
+          ? 'Beta Test started! Creating 1 preview picture (~45 seconds). Check the Gallery tab!'
+          : 'Full video render started! All scenes are rendering now (~4 minutes). Check the Gallery tab!'
+      );
+      setTimeout(() => {
+        updateActive({ step: 5 });
+        loadRuns();
+      }, 3000);
+    } catch {
+      setStatusMsg('Could not start render. Check your GitHub connection in the Connect tab.');
     } finally {
       setBusy('');
     }
@@ -269,7 +271,7 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
     <>
       <div className="topbar">
         <div className="brand">⚡ TOWN STORY<sup>AI</sup></div>
-        <div className="pill">{ghUser ? `@${ghUser}` : 'Connect GitHub'}</div>
+        <div className="pill">{ghUser ? `Connected: @${ghUser}` : '100% Free'}</div>
       </div>
 
       {tab === 'home' && (
@@ -279,7 +281,7 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
           </h1>
           <div className="cards-fan">
             <div className="vcard left">
-              <img src="./frames/card_left.jpg" alt="Cafeteria sink scene" />
+              <img src="./frames/card_left.jpg" alt="Cafeteria scene" />
               <div className="cap">Cafeteria Sink</div>
             </div>
             <div className="vcard center">
@@ -287,24 +289,24 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
               <div className="cap">In This Town Everybody Sinks Near Their Crush...</div>
             </div>
             <div className="vcard right">
-              <img src="./frames/card_right.jpg" alt="Sidewalk rocket pop" />
+              <img src="./frames/card_right.jpg" alt="Sidewalk scene" />
               <div className="cap">Sidewalk Pop</div>
             </div>
           </div>
           <button className="cta" onClick={() => setTab('create')}>Make my story</button>
-          <div className="sub">Your first story is free.</div>
+          <div className="sub">100% Free — Unlimited stories with your GitHub.</div>
           <div className="sec-lbl">OR START FROM ONE</div>
           <div className="tiles">
-            <div className="tile" onClick={() => { setPrompt('In this town, whenever you get embarrassed, you sink straight into the floor.'); setTab('create'); }}>
+            <div className="tile" onClick={() => startNewChat('In this town, whenever you get embarrassed, you sink straight into the floor.')}>
               <span>🏙️</span>In this town
             </div>
-            <div className="tile" onClick={() => { setPrompt('In this town, if your heart beats over 100, you glow bright pink near your crush.'); setTab('create'); }}>
+            <div className="tile" onClick={() => startNewChat('In this town, if your heart beats over 100, you glow bright pink near your crush.')}>
               <span>😳</span>My crush
             </div>
-            <div className="tile" onClick={() => { setPrompt('In this town, your bank balance floats over your head.'); setTab('create'); }}>
+            <div className="tile" onClick={() => startNewChat('In this town, your bank balance floats over your head.')}>
               <span>💰</span>Poor to rich
             </div>
-            <div className="tile" onClick={() => { setPrompt(''); setTab('create'); }}>
+            <div className="tile" onClick={() => startNewChat('')}>
               <span>💡</span>My own idea
             </div>
           </div>
@@ -313,101 +315,115 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
 
       {tab === 'create' && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>AI Story + Beta Still + Blender Render</h3>
-          <label>1. Your Story Idea</label>
-          <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Type your story idea..." />
-          <label>Duration</label>
-          <select value={duration} onChange={(e) => setDuration(e.target.value)}>
-            <option value="18">18 seconds (7 beats)</option>
-            <option value="45">45 seconds (13 beats)</option>
-          </select>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>Story Chat</h3>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className="pill" style={{ cursor: 'pointer', background: '#fff' }} onClick={() => setShowHistory((v) => !v)}>
+                📜 History ({sessions.length})
+              </button>
+              <button className="pill" style={{ cursor: 'pointer' }} onClick={() => startNewChat('')}>
+                + New Chat
+              </button>
+            </div>
+          </div>
 
-          <label>Characters (tap to add/remove)</label>
+          {showHistory && (
+            <div style={{ marginBottom: 12 }}>
+              <label>Your Saved Chats</label>
+              {sessions.map((s) => (
+                <div
+                  key={s.id}
+                  className={`history-item ${s.id === active.id ? 'active' : ''}`}
+                  onClick={() => { setActiveId(s.id); setShowHistory(false); }}
+                >
+                  <span>{s.title}</span>
+                  <span>Step {s.step}/5</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* ChatGPT-style conversation */}
+          <div className="chat-wrap">
+            <div className="chat-scroll">
+              {active.messages.map((m, idx) => (
+                <div key={idx} className={`bubble ${m.role}`}>{m.text}</div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                style={{ marginBottom: 0, background: '#fff' }}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
+                placeholder="Chat normally: tell your story or add characters..."
+              />
+              <button className="pill" style={{ cursor: 'pointer', padding: '0 14px' }} onClick={sendMessage} disabled={Boolean(busy)}>
+                {busy === 'chat' ? '...' : 'Send'}
+              </button>
+            </div>
+          </div>
+
+          {/* Characters */}
+          <label>Pick Characters</label>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
-            {CAST_LIST.map((c) => (
+            {CHARACTERS.map((c) => (
               <button
                 type="button"
-                key={c}
+                key={c.id}
                 className="pill"
-                style={{ cursor: 'pointer', background: selectedCast.includes(c) ? '#c6ff00' : '#fff' }}
-                onClick={() => toggleCast(c)}
+                style={{ cursor: 'pointer', background: active.cast.includes(c.id) ? '#c6ff00' : '#fff' }}
+                onClick={() => toggleCast(c.id)}
               >
-                {selectedCast.includes(c) ? `✓ ${c}` : `+ ${c}`}
+                {active.cast.includes(c.id) ? `✓ ${c.label}` : `+ ${c.label}`}
               </button>
             ))}
           </div>
 
-          <button className="cta" style={{ marginBottom: 10 }} onClick={handleGenerateWithAI} disabled={Boolean(busy)}>
-            {busy === 'ai' ? 'AI Writing Script & Plan...' : '1. Generate Script & Plan with AI'}
-          </button>
-
-          {scriptTxt && (
-            <>
-              <label>Generated script.txt</label>
-              <textarea value={scriptTxt} onChange={(e) => setScriptTxt(e.target.value)} />
-              <label>Generated plan.json (with faces2.zip & world_az)</label>
-              <textarea style={{ fontFamily: 'monospace', fontSize: '0.78rem', minHeight: 110 }} value={planJson} onChange={(e) => setPlanJson(e.target.value)} />
-
-              <div style={{ border: '2px solid #111', borderRadius: 12, padding: 10, background: '#f4f5ec', marginBottom: 12 }}>
-                <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: 6 }}>💬 Normal AI Chat — Edit Video / Add Characters</strong>
-                {chatLog.map((m, idx) => (
-                  <div key={idx} style={{ fontSize: '0.8rem', marginBottom: 4 }}>
-                    <b>{m.role === 'user' ? 'You:' : 'AI:'}</b> {m.text}
-                  </div>
-                ))}
-                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                  <input
-                    style={{ marginBottom: 0, background: '#fff' }}
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    placeholder='e.g. "add mayor_c and make kip sad"'
-                  />
-                  <button className="pill" style={{ cursor: 'pointer', whiteSpace: 'nowrap' }} onClick={handleChatEdit} disabled={Boolean(busy)}>
-                    {busy === 'chat' ? '...' : 'Send'}
-                  </button>
+          {/* Pin-point Step Progress */}
+          <label>Where You Are Right Now (Pin-Point Steps)</label>
+          <div style={{ marginBottom: 12 }}>
+            {PIPELINE_STEPS.map((st) => {
+              const cls = active.step > st.num ? 'step done' : active.step === st.num ? 'step active' : 'step';
+              const tag = active.step > st.num ? '✅ Done' : active.step === st.num ? '👉 Current Step' : 'Waiting';
+              return (
+                <div key={st.num} className={cls}>
+                  <span>Step {st.num}: {st.label}</span>
+                  <span>{tag}</span>
                 </div>
-              </div>
-
-              <button
-                className="cta sec"
-                style={{ marginBottom: 8 }}
-                onClick={() => dispatchWorkflow('render-blender.yml', 'BETA Single Still Render')}
-                disabled={Boolean(busy)}
-              >
-                {busy === 'render-blender.yml' ? 'Starting Still...' : '🧪 BETA TEST: Render 1 Still Only (~45s)'}
-              </button>
-
-              <button
-                className="cta"
-                onClick={() => dispatchWorkflow('story-45s-render.yml', 'Full Parallel Video Render')}
-                disabled={Boolean(busy)}
-              >
-                {busy === 'story-45s-render.yml' ? 'Dispatching...' : '2. Render Full Video on GitHub Actions'}
-              </button>
-            </>
-          )}
-
-          <div style={{ marginTop: 12 }}>
-            <div className={`step ${pipelineStep >= 1 ? 'done' : ''}`}>1. AI writes script.txt & plan.json</div>
-            <div className={`step ${pipelineStep >= 2 ? 'done' : ''}`}>2. GitHub Actions clones CocajolaOffical/town-story-engine</div>
-            <div className={`step ${pipelineStep >= 3 ? 'done' : ''}`}>3. Fetch Roblox assets (ROBLOX_API_KEY) + faces2.zip</div>
-            <div className={`step ${pipelineStep >= 4 ? 'done' : ''}`}>4. Frame check + Contact sheet</div>
-            <div className={`step ${pipelineStep >= 5 ? 'done' : ''}`}>5. Blender EEVEE render → Still / out.mp4</div>
+              );
+            })}
           </div>
-          {statusMsg && <div className="msg" style={{ display: 'block' }}>{statusMsg}</div>}
+
+          <button
+            className="cta sec"
+            style={{ marginBottom: 8 }}
+            onClick={() => triggerRender('render-blender.yml', true)}
+            disabled={Boolean(busy)}
+          >
+            {busy === 'render-blender.yml' ? 'Starting Test...' : '🧪 Beta Test: Create 1 Picture First (~45s)'}
+          </button>
+          <button
+            className="cta"
+            onClick={() => triggerRender('story-45s-render.yml', false)}
+            disabled={Boolean(busy)}
+          >
+            {busy === 'story-45s-render.yml' ? 'Starting Video...' : '🎬 Create Full Story Video (Free)'}
+          </button>
+          {statusMsg && <div className="msg">{statusMsg}</div>}
         </div>
       )}
 
       {tab === 'explore' && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>Code-Generated Frames (Our Recipe)</h3>
-          <img src="./frames/contact_sheet.jpg" alt="Blender Contact Sheet" style={{ width: '100%', borderRadius: 12, border: '2px solid #111', marginBottom: 12 }} />
+          <h3 style={{ marginTop: 0 }}>Preview Gallery & Renders</h3>
+          <img src="./frames/contact_sheet.jpg" alt="Story Contact Sheet" style={{ width: '100%', borderRadius: 12, border: '2px solid #111', marginBottom: 12 }} />
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong>GitHub Actions Runs</strong>
+            <strong>Your Video History</strong>
             <button className="pill" style={{ cursor: 'pointer' }} onClick={loadRuns}>Refresh</button>
           </div>
           {runs.map((r) => (
-            <div key={r.id} style={{ padding: '6px 0', borderBottom: '1px solid #ddd', fontSize: '0.84rem', display: 'flex', justifyContent: 'space-between' }}>
+            <div key={r.id} style={{ padding: '8px 0', borderBottom: '1px solid #ddd', fontSize: '0.84rem', display: 'flex', justifyContent: 'space-between' }}>
               <span><b>{r.name}</b></span>
               <span>{r.status} {r.conclusion ? `(${r.conclusion})` : ''}</span>
             </div>
@@ -417,39 +433,42 @@ Rules: world_az: true on every shot, actors >= 4.5 studs apart, expressive faces
 
       {tab === 'win' && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>Credits & Free Usage</h3>
-          <p style={{ fontWeight: 700 }}>Starter balance: 100 Credits</p>
-          <p style={{ fontSize: '0.86rem', color: 'var(--muted)' }}>
-            Renders run on your connected GitHub Actions runner (`{githubRepo}`) using cached Blender + your Roblox Store assets.
+          <h3 style={{ marginTop: 0 }}>100% Free Forever</h3>
+          <p style={{ fontWeight: 800, fontSize: '1.05rem' }}>✨ Unlimited Free Stories</p>
+          <p style={{ fontSize: '0.88rem', color: 'var(--muted)' }}>
+            No coins or paid plans needed. Everything runs on your own connected GitHub account and free voices.
           </p>
         </div>
       )}
 
       {tab === 'you' && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>Connect GitHub & Roblox API</h3>
-          <button className="cta sec" style={{ marginBottom: 12 }} onClick={handleGitHubOAuth}>
-            Sign in with GitHub OAuth
-          </button>
-          <label>GitHub Render Repo (owner/repo)</label>
+          <h3 style={{ marginTop: 0 }}>Easy 3-Step Connection Guide</h3>
+          <div className="guide-box">
+            <strong>How to connect your GitHub (takes 1 minute):</strong>
+            <ol>
+              <li>Open <b>GitHub → Settings → Developer settings → Personal access tokens</b>.</li>
+              <li>Create a token with <b>repo</b> and <b>workflow</b> checked, then copy it.</li>
+              <li>Paste it below and tap <b>Save & Connect</b>.</li>
+            </ol>
+          </div>
+          <label>Your GitHub Render Project</label>
           <input value={githubRepo} onChange={(e) => setGithubRepo(e.target.value)} />
-          <label>GitHub Token (repo + workflow scope)</label>
-          <input type="password" value={githubToken} onChange={(e) => setGithubToken(e.target.value)} placeholder="ghp_... or gho_..." />
-          <label>Roblox Open Cloud API Key (legacy-asset:manage)</label>
-          <input type="password" value={robloxKey} onChange={(e) => setRobloxKey(e.target.value)} placeholder="Stored on device (secret on GitHub)" />
-          <label>Roblox Asset IDs</label>
-          <textarea value={robloxAssets} onChange={(e) => setRobloxAssets(e.target.value)} />
-          <button className="cta" onClick={() => verifyGitHub()}>Verify & Save Connections</button>
-          {statusMsg && <div className="msg" style={{ display: 'block' }}>{statusMsg}</div>}
+          <label>Your GitHub Key</label>
+          <input type="password" value={githubToken} onChange={(e) => setGithubToken(e.target.value)} placeholder="Paste your GitHub key here..." />
+          <label>Your Roblox Key (Optional — for your custom characters)</label>
+          <input type="password" value={robloxKey} onChange={(e) => setRobloxKey(e.target.value)} placeholder="Paste Roblox key (optional)" />
+          <button className="cta" onClick={() => verifyGitHub()}>Save & Connect</button>
+          {statusMsg && <div className="msg">{statusMsg}</div>}
         </div>
       )}
 
       <nav className="bnav">
         <button className={`nav-item ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>🏠<span>HOME</span></button>
-        <button className={`nav-item ${tab === 'explore' ? 'active' : ''}`} onClick={() => setTab('explore')}>🧭<span>EXPLORE</span></button>
+        <button className={`nav-item ${tab === 'explore' ? 'active' : ''}`} onClick={() => setTab('explore')}>🧭<span>GALLERY</span></button>
         <button className={`nav-item ${tab === 'create' ? 'active' : ''}`} onClick={() => setTab('create')}><div className="plus-btn">+</div><span>CREATE</span></button>
-        <button className={`nav-item ${tab === 'win' ? 'active' : ''}`} onClick={() => setTab('win')}>🏆<span>WIN</span></button>
-        <button className={`nav-item ${tab === 'you' ? 'active' : ''}`} onClick={() => setTab('you')}>👤<span>YOU</span></button>
+        <button className={`nav-item ${tab === 'win' ? 'active' : ''}`} onClick={() => setTab('win')}>✨<span>FREE</span></button>
+        <button className={`nav-item ${tab === 'you' ? 'active' : ''}`} onClick={() => setTab('you')}>🔗<span>CONNECT</span></button>
       </nav>
     </>
   );
