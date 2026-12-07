@@ -18,7 +18,41 @@ interface ChatSession {
   planInternal: string;
   cast: string[];
   step: number; // 1..5 pinpoint current step
+  editingVideoTitle?: string;
 }
+
+const AI_PRESETS: Record<string, { label: string; url: string; model: string }> = {
+  github: {
+    label: 'GitHub Models (Free)',
+    url: 'https://models.inference.ai.azure.com/chat/completions',
+    model: 'gpt-4o-mini',
+  },
+  openai: {
+    label: 'OpenAI API',
+    url: 'https://api.openai.com/v1/chat/completions',
+    model: 'gpt-4o-mini',
+  },
+  groq: {
+    label: 'Groq (Fast Free)',
+    url: 'https://api.groq.com/openai/v1/chat/completions',
+    model: 'llama-3.3-70b-versatile',
+  },
+  gemini: {
+    label: 'Google Gemini API',
+    url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemini-2.0-flash',
+  },
+  openrouter: {
+    label: 'OpenRouter API',
+    url: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'google/gemini-2.0-flash-001',
+  },
+  custom: {
+    label: 'Custom API Endpoint',
+    url: '',
+    model: 'gpt-4o-mini',
+  },
+};
 
 interface WorkflowRun {
   id: number;
@@ -73,6 +107,12 @@ export function App() {
   const [githubToken, setGithubToken] = useState(() => localStorage.getItem('ts_gh_token') || '');
   const [robloxKey, setRobloxKey] = useState(() => localStorage.getItem('ts_rbx_key') || '');
   const [ghUser, setGhUser] = useState('');
+  const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('ts_ai_provider') || 'github');
+  const [aiUrl, setAiUrl] = useState(() => localStorage.getItem('ts_ai_url') || AI_PRESETS.github.url);
+  const [aiKey, setAiKey] = useState(() => localStorage.getItem('ts_ai_key') || '');
+  const [aiModel, setAiModel] = useState(() => localStorage.getItem('ts_ai_model') || AI_PRESETS.github.model);
+  const [showConnectorBox, setShowConnectorBox] = useState(false);
+  const [connectorStatus, setConnectorStatus] = useState('');
   const [ownerPass, setOwnerPass] = useState(() => localStorage.getItem('ts_owner_pass') || '');
   const isOwner = ownerPass.trim() === 'Apoorv';
   const [user, setUser] = useState<User | null>(null);
@@ -80,6 +120,14 @@ export function App() {
     const saved = localStorage.getItem('ts_free_left');
     return saved !== null ? Math.max(0, Number(saved)) : 10;
   });
+
+  useEffect(() => {
+    localStorage.setItem('ts_ai_provider', aiProvider);
+    localStorage.setItem('ts_ai_url', aiUrl);
+    localStorage.setItem('ts_ai_model', aiModel);
+    if (aiKey) localStorage.setItem('ts_ai_key', aiKey);
+    else localStorage.removeItem('ts_ai_key');
+  }, [aiProvider, aiUrl, aiKey, aiModel]);
 
   useEffect(() => {
     localStorage.setItem('ts_owner_pass', ownerPass);
@@ -197,6 +245,61 @@ export function App() {
     setShowHistory(false);
   };
 
+  const openVideoEditChat = (videoTitle: string) => {
+    const existing = sessions.find((s) => s.editingVideoTitle === videoTitle);
+    if (existing) {
+      setActiveId(existing.id);
+      setTab('create');
+      return;
+    }
+    const s: ChatSession = {
+      id: `${Date.now()}`,
+      title: `Edit: ${videoTitle.slice(0, 26)}`,
+      editingVideoTitle: videoTitle,
+      storySummary: `Upgrading "${videoTitle}"`,
+      planInternal: '',
+      cast: ['kip_c', 'mia', 'leo_c'],
+      step: 2,
+      messages: [
+        {
+          role: 'ai',
+          text: `🎬 You're now editing "${videoTitle}"! Tell me what to upgrade to make it 100% cooler (add characters, swap funny faces, add plot twists, rain/lightning, or faster camera), then tap Re-Render!`,
+        },
+      ],
+    };
+    setSessions((prev) => [s, ...prev]);
+    setActiveId(s.id);
+    setTab('create');
+    setShowHistory(false);
+  };
+
+  const testAiConnector = async () => {
+    const token = aiKey || (aiProvider === 'github' ? githubToken : '');
+    if (!aiUrl || !token) {
+      setConnectorStatus('Paste your API Key (or connect GitHub for free) first.');
+      return;
+    }
+    setConnectorStatus('Testing connection...');
+    try {
+      const r = await fetch(aiUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: aiModel || 'gpt-4o-mini',
+          messages: [{ role: 'user', content: 'Say "Connected!" in one word.' }],
+          max_tokens: 10,
+        }),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      setConnectorStatus(`✅ Connected to ${AI_PRESETS[aiProvider]?.label || 'Custom API'} (${aiModel})!`);
+    } catch {
+      setConnectorStatus('❌ Could not reach that API. Check your URL, model name, or key.');
+    }
+  };
+
   const toggleCast = (id: string) => {
     const next = active.cast.includes(id)
       ? active.cast.filter((x) => x !== id)
@@ -204,10 +307,10 @@ export function App() {
     updateActive({ cast: next });
   };
 
-  const sendMessage = async () => {
-    const text = chatInput.trim();
+  const sendMessage = async (overrideText?: string) => {
+    const text = (overrideText ?? chatInput).trim();
     if (!text) return;
-    setChatInput('');
+    if (!overrideText) setChatInput('');
     const nextMsgs: ChatMsg[] = [...active.messages, { role: 'user', text }];
     updateActive({
       title: active.title === 'New Story Chat' ? text.slice(0, 32) : active.title,
@@ -216,21 +319,24 @@ export function App() {
     });
     setBusy('chat');
 
+    const activeApiKey = aiKey || (aiProvider === 'github' ? githubToken : '');
     try {
-      if (githubToken) {
+      if (activeApiKey && aiUrl) {
         try {
-          const resp = await fetch('https://models.inference.ai.azure.com/chat/completions', {
+          const resp = await fetch(aiUrl, {
             method: 'POST',
             headers: {
-              Authorization: `Bearer ${githubToken}`,
+              Authorization: `Bearer ${activeApiKey}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
-              model: 'gpt-4o-mini',
+              model: aiModel || 'gpt-4o-mini',
               messages: [
                 {
                   role: 'system',
-                  content: `You are a friendly Roblox story assistant. Speak in simple, clear, everyday English with NO code or technical words. Help the user write or update their short story with characters (${active.cast.join(', ')}). Keep replies short (2-4 sentences).`,
+                  content: active.editingVideoTitle
+                    ? `You are a creative Roblox video editor helping upgrade "${active.editingVideoTitle}" to be 100% cooler. Speak in simple everyday English (no code). Suggest punchy visual upgrades, facial expressions (shock, laugh, love, furious), and characters (${active.cast.join(', ')}) in 2-4 short sentences.`
+                    : `You are a friendly Roblox story assistant. Speak in simple, clear, everyday English with NO code or technical words. Help the user write or update their short story with characters (${active.cast.join(', ')}). Keep replies short (2-4 sentences).`,
                 },
                 ...nextMsgs.map((m) => ({
                   role: m.role === 'ai' ? 'assistant' : 'user',
@@ -398,9 +504,12 @@ export function App() {
 
       {tab === 'create' && (
         <div className="panel">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <h3 style={{ margin: 0 }}>Story Chat</h3>
-            <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 6 }}>
+            <h3 style={{ margin: 0 }}>{active.editingVideoTitle ? '🎬 Video Edit Chat' : 'Story Chat'}</h3>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button className="pill" style={{ cursor: 'pointer', background: showConnectorBox ? '#c6ff00' : '#fff' }} onClick={() => setShowConnectorBox((v) => !v)}>
+                🔌 {AI_PRESETS[aiProvider]?.label.split(' ')[0] || 'API'}
+              </button>
               <button className="pill" style={{ cursor: 'pointer', background: '#fff' }} onClick={() => setShowHistory((v) => !v)}>
                 📜 History ({sessions.length})
               </button>
@@ -409,6 +518,61 @@ export function App() {
               </button>
             </div>
           </div>
+
+          {showConnectorBox && (
+            <div className="guide-box" style={{ marginBottom: 12 }}>
+              <strong>Connect Your Own AI / API Connector</strong>
+              <label style={{ marginTop: 8 }}>Choose Provider</label>
+              <select
+                value={aiProvider}
+                onChange={(e) => {
+                  const p = e.target.value;
+                  setAiProvider(p);
+                  if (AI_PRESETS[p]?.url) setAiUrl(AI_PRESETS[p].url);
+                  if (AI_PRESETS[p]?.model) setAiModel(AI_PRESETS[p].model);
+                }}
+                style={{ width: '100%', padding: 10, borderRadius: 10, border: '2px solid #111', marginBottom: 8, fontWeight: 700 }}
+              >
+                {Object.entries(AI_PRESETS).map(([k, v]) => (
+                  <option key={k} value={k}>{v.label}</option>
+                ))}
+              </select>
+              <label>API Endpoint URL</label>
+              <input value={aiUrl} onChange={(e) => setAiUrl(e.target.value)} placeholder="https://api.openai.com/v1/chat/completions" />
+              <label>Model Name</label>
+              <input value={aiModel} onChange={(e) => setAiModel(e.target.value)} placeholder="gpt-4o-mini / gemini-2.0-flash" />
+              <label>Your API Key {aiProvider === 'github' ? '(uses GitHub Key if blank)' : ''}</label>
+              <input type="password" value={aiKey} onChange={(e) => setAiKey(e.target.value)} placeholder="Paste your API key here..." />
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button className="pill" style={{ cursor: 'pointer', background: '#c6ff00' }} onClick={testAiConnector}>Test Connector</button>
+                {connectorStatus && <span style={{ fontSize: '0.82rem', fontWeight: 700 }}>{connectorStatus}</span>}
+              </div>
+            </div>
+          )}
+
+          {active.editingVideoTitle && (
+            <div className="guide-box" style={{ marginBottom: 10, background: '#efe8ff' }}>
+              <strong>Editing Video: {active.editingVideoTitle}</strong>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                {[
+                  '🔥 Add a crazy plot twist at the end',
+                  '😂 Swap faces to shocked + laughing emotions',
+                  '⚡ Make camera zoom faster with action poses',
+                  '🌧️ Add dramatic rain & lighting',
+                ].map((idea) => (
+                  <button
+                    key={idea}
+                    type="button"
+                    className="pill"
+                    style={{ cursor: 'pointer', background: '#fff', fontSize: '0.78rem' }}
+                    onClick={() => sendMessage(idea)}
+                  >
+                    {idea}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {showHistory && (
             <div style={{ marginBottom: 12 }}>
@@ -419,7 +583,7 @@ export function App() {
                   className={`history-item ${s.id === active.id ? 'active' : ''}`}
                   onClick={() => { setActiveId(s.id); setShowHistory(false); }}
                 >
-                  <span>{s.title}</span>
+                  <span>{s.editingVideoTitle ? `🎬 ${s.title}` : s.title}</span>
                   <span>Step {s.step}/5</span>
                 </div>
               ))}
@@ -439,9 +603,9 @@ export function App() {
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
-                placeholder="Chat normally: tell your story or add characters..."
+                placeholder={active.editingVideoTitle ? 'Describe how to make this video 100% cooler...' : 'Chat normally: tell your story or add characters...'}
               />
-              <button className="pill" style={{ cursor: 'pointer', padding: '0 14px' }} onClick={sendMessage} disabled={Boolean(busy)}>
+              <button className="pill" style={{ cursor: 'pointer', padding: '0 14px' }} onClick={() => sendMessage()} disabled={Boolean(busy)}>
                 {busy === 'chat' ? '...' : 'Send'}
               </button>
             </div>
@@ -499,16 +663,39 @@ export function App() {
 
       {tab === 'explore' && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>Preview Gallery & Renders</h3>
-          <img src="./frames/contact_sheet.jpg" alt="Story Contact Sheet" style={{ width: '100%', borderRadius: 12, border: '2px solid #111', marginBottom: 12 }} />
+          <h3 style={{ marginTop: 0 }}>Preview Gallery & Edit Videos</h3>
+          <div style={{ border: '2px solid #111', borderRadius: 14, padding: 10, background: '#fafaf4', marginBottom: 14 }}>
+            <img src="./frames/contact_sheet.jpg" alt="Story Contact Sheet" style={{ width: '100%', borderRadius: 10, border: '2px solid #111', marginBottom: 8 }} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <strong style={{ fontSize: '0.9rem' }}>In This Town (Sample Video)</strong>
+              <button className="pill" style={{ cursor: 'pointer', background: '#c6ff00' }} onClick={() => openVideoEditChat('In This Town (Sample Video)')}>
+                ✨ Edit in Chat
+              </button>
+            </div>
+          </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong>Your Video History</strong>
+            <strong>Every Generated Video</strong>
             <button className="pill" style={{ cursor: 'pointer' }} onClick={loadRuns}>Refresh</button>
           </div>
+          {runs.length === 0 && (
+            <p style={{ fontSize: '0.84rem', color: 'var(--muted)' }}>
+              Your rendered videos will appear here. Tap "Edit in Chat" on any video to upgrade it!
+            </p>
+          )}
           {runs.map((r) => (
-            <div key={r.id} style={{ padding: '8px 0', borderBottom: '1px solid #ddd', fontSize: '0.84rem', display: 'flex', justifyContent: 'space-between' }}>
-              <span><b>{r.name}</b></span>
-              <span>{r.status} {r.conclusion ? `(${r.conclusion})` : ''}</span>
+            <div key={r.id} style={{ padding: '10px 0', borderBottom: '1px solid #ddd', fontSize: '0.84rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div>
+                <div><b>{r.name}</b></div>
+                <div style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>{r.status} {r.conclusion ? `(${r.conclusion})` : ''}</div>
+              </div>
+              <button
+                className="pill"
+                style={{ cursor: 'pointer', background: '#c6ff00', whiteSpace: 'nowrap' }}
+                onClick={() => openVideoEditChat(`${r.name} #${r.id}`)}
+              >
+                ✨ Edit in Chat
+              </button>
             </div>
           ))}
         </div>
