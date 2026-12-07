@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { doc, getDoc, increment, setDoc, updateDoc } from 'firebase/firestore';
+import { auth, db, googleProvider, isFirebaseConfigured } from './firebase';
 
-type Tab = 'home' | 'explore' | 'create' | 'win' | 'you';
+type Tab = 'home' | 'explore' | 'create' | 'docs' | 'you';
 
 interface ChatMsg {
   role: 'user' | 'ai';
@@ -70,6 +73,43 @@ export function App() {
   const [githubToken, setGithubToken] = useState(() => localStorage.getItem('ts_gh_token') || '');
   const [robloxKey, setRobloxKey] = useState(() => localStorage.getItem('ts_rbx_key') || '');
   const [ghUser, setGhUser] = useState('');
+  const [ownerPass, setOwnerPass] = useState(() => localStorage.getItem('ts_owner_pass') || '');
+  const isOwner = ownerPass.trim() === 'Apoorv';
+  const [user, setUser] = useState<User | null>(null);
+  const [freeLeft, setFreeLeft] = useState<number>(() => {
+    const saved = localStorage.getItem('ts_free_left');
+    return saved !== null ? Math.max(0, Number(saved)) : 10;
+  });
+
+  useEffect(() => {
+    localStorage.setItem('ts_owner_pass', ownerPass);
+  }, [ownerPass]);
+
+  useEffect(() => {
+    localStorage.setItem('ts_free_left', String(freeLeft));
+  }, [freeLeft]);
+
+  useEffect(() => {
+    if (!auth) return;
+    return onAuthStateChanged(auth, async (u) => {
+      setUser(u);
+      if (u && db) {
+        try {
+          const ref = doc(db, 'users', u.uid);
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            const left = snap.data().freeVideosLeft;
+            if (typeof left === 'number') setFreeLeft(Math.max(0, left));
+          } else {
+            await setDoc(ref, { email: u.email || '', freeVideosLeft: 10 });
+            setFreeLeft(10);
+          }
+        } catch {
+          /* fallback to localStorage count */
+        }
+      }
+    });
+  }, []);
 
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
     try {
@@ -227,7 +267,38 @@ export function App() {
     }
   };
 
+  const signInGoogle = async () => {
+    if (!auth || !googleProvider) {
+      setStatusMsg('Google sign-in is not configured yet. Owners can enter the Owner Passcode below.');
+      return;
+    }
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setStatusMsg('Signed in! You have 10 free videos ready.');
+    } catch {
+      setStatusMsg('Sign-in was cancelled or blocked. Please try again.');
+    }
+  };
+
+  const signOutUser = async () => {
+    if (!auth) return;
+    await signOut(auth);
+    setStatusMsg('Signed out.');
+  };
+
   const triggerRender = async (workflowFile: string, isBeta: boolean) => {
+    if (!isOwner) {
+      if (isFirebaseConfigured && !user) {
+        setTab('you');
+        setStatusMsg('Sign in with Google below to unlock your 10 free videos (or enter Owner Passcode).');
+        return;
+      }
+      if (freeLeft <= 0) {
+        setTab('you');
+        setStatusMsg('Your 10 free videos are used! Enter the Owner Passcode in Settings to continue.');
+        return;
+      }
+    }
     if (!githubToken) {
       setTab('you');
       setStatusMsg('First connect your GitHub account using the 3 easy steps below.');
@@ -250,6 +321,12 @@ export function App() {
         }
       );
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (!isOwner) {
+        setFreeLeft((prev) => Math.max(0, prev - 1));
+        if (user && db) {
+          updateDoc(doc(db, 'users', user.uid), { freeVideosLeft: increment(-1) }).catch(() => {});
+        }
+      }
       updateActive({ step: 4 });
       setStatusMsg(
         isBeta
@@ -271,7 +348,13 @@ export function App() {
     <>
       <div className="topbar">
         <div className="brand">⚡ TOWN STORY<sup>AI</sup></div>
-        <div className="pill">{ghUser ? `Connected: @${ghUser}` : '100% Free'}</div>
+        <div className="pill">
+          {isOwner
+            ? '👑 Owner · Unlimited'
+            : user
+              ? `${user.displayName?.split(' ')[0] || 'Member'} · ${freeLeft} free left`
+              : `${freeLeft} Free Videos`}
+        </div>
       </div>
 
       {tab === 'home' && (
@@ -431,21 +514,79 @@ export function App() {
         </div>
       )}
 
-      {tab === 'win' && (
+      {tab === 'docs' && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>100% Free Forever</h3>
-          <p style={{ fontWeight: 800, fontSize: '1.05rem' }}>✨ Unlimited Free Stories</p>
-          <p style={{ fontSize: '0.88rem', color: 'var(--muted)' }}>
-            No coins or paid plans needed. Everything runs on your own connected GitHub account and free voices.
-          </p>
+          <h3 style={{ marginTop: 0 }}>How Town Story AI Works</h3>
+          <div className="guide-box" style={{ marginBottom: 10 }}>
+            <strong>1. Chat Normally & Plan Your Story</strong>
+            <p style={{ margin: '6px 0 0', fontSize: '0.86rem' }}>
+              Type any story idea or changes (like adding a boy, girl, new clothes, or funny reactions) in the <b>Create</b> chat. Every chat is saved automatically in your <b>History</b> list.
+            </p>
+          </div>
+          <div className="guide-box" style={{ marginBottom: 10 }}>
+            <strong>2. Watch the 5 Live Steps</strong>
+            <ol style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: '0.86rem' }}>
+              <li><b>Write Story</b> — AI plans the scenes and dialogue.</li>
+              <li><b>Load Characters</b> — Fetches your Roblox outfits and custom faces.</li>
+              <li><b>Add Voices</b> — Creates free character voices and captions.</li>
+              <li><b>Render 3D Video</b> — Renders 3D characters with changing facial emotions.</li>
+              <li><b>Ready to Watch</b> — Download your finished picture or video in <b>Gallery</b>.</li>
+            </ol>
+          </div>
+          <div className="guide-box" style={{ marginBottom: 10 }}>
+            <strong>3. Beta Still vs Full Video</strong>
+            <p style={{ margin: '6px 0 0', fontSize: '0.86rem' }}>
+              Tap <b>Beta Test (1 Picture)</b> to quickly preview characters, outfits, and faces in ~45 seconds. When it looks great, tap <b>Make Full Video</b>.
+            </p>
+          </div>
+          <div className="guide-box">
+            <strong>4. Free Account & Owner Access</strong>
+            <p style={{ margin: '6px 0 0', fontSize: '0.86rem' }}>
+              Everyone gets <b>10 free videos</b> after signing in with Google in <b>Settings</b>. Owners can enter the <b>Owner Passcode</b> in Settings for unlimited free renders.
+            </p>
+          </div>
         </div>
       )}
 
       {tab === 'you' && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>Easy 3-Step Connection Guide</h3>
-          <div className="guide-box">
-            <strong>How to connect your GitHub (takes 1 minute):</strong>
+          <h3 style={{ marginTop: 0 }}>Account & Settings</h3>
+
+          <div className="guide-box" style={{ marginBottom: 12 }}>
+            {isOwner ? (
+              <>
+                <strong>👑 Owner Mode Active</strong>
+                <p style={{ margin: '6px 0 0', fontSize: '0.86rem' }}>
+                  Welcome back, Apoorv! Unlimited free videos and previews are unlocked.
+                </p>
+              </>
+            ) : (
+              <>
+                <strong>🎁 Free Videos: {freeLeft} / 10 remaining</strong>
+                <p style={{ margin: '6px 0 8px', fontSize: '0.86rem' }}>
+                  {user
+                    ? `Signed in as ${user.displayName || user.email}`
+                    : 'Sign in with Google to save and use your 10 free videos.'}
+                </p>
+                {user ? (
+                  <button className="pill" onClick={signOutUser}>Sign Out</button>
+                ) : (
+                  <button className="cta" onClick={signInGoogle}>Sign in with Google (10 Free Videos)</button>
+                )}
+              </>
+            )}
+          </div>
+
+          <label>Owner Passcode</label>
+          <input
+            type="password"
+            value={ownerPass}
+            onChange={(e) => setOwnerPass(e.target.value)}
+            placeholder="Enter owner passcode..."
+          />
+
+          <div className="guide-box" style={{ marginTop: 12 }}>
+            <strong>Easy 3-Step GitHub Connection (takes 1 minute):</strong>
             <ol>
               <li>Open <b>GitHub → Settings → Developer settings → Personal access tokens</b>.</li>
               <li>Create a token with <b>repo</b> and <b>workflow</b> checked, then copy it.</li>
@@ -467,8 +608,8 @@ export function App() {
         <button className={`nav-item ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>🏠<span>HOME</span></button>
         <button className={`nav-item ${tab === 'explore' ? 'active' : ''}`} onClick={() => setTab('explore')}>🧭<span>GALLERY</span></button>
         <button className={`nav-item ${tab === 'create' ? 'active' : ''}`} onClick={() => setTab('create')}><div className="plus-btn">+</div><span>CREATE</span></button>
-        <button className={`nav-item ${tab === 'win' ? 'active' : ''}`} onClick={() => setTab('win')}>✨<span>FREE</span></button>
-        <button className={`nav-item ${tab === 'you' ? 'active' : ''}`} onClick={() => setTab('you')}>🔗<span>CONNECT</span></button>
+        <button className={`nav-item ${tab === 'docs' ? 'active' : ''}`} onClick={() => setTab('docs')}>📖<span>DOCS</span></button>
+        <button className={`nav-item ${tab === 'you' ? 'active' : ''}`} onClick={() => setTab('you')}>⚙️<span>SETTINGS</span></button>
       </nav>
     </>
   );
