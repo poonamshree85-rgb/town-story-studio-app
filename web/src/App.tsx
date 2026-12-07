@@ -42,7 +42,7 @@ const AI_PRESETS: Record<string, { label: string; url: string; model: string }> 
   gemini: {
     label: 'Google Gemini API',
     url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    model: 'gemini-2.0-flash',
+    model: 'gemini-3.8-flash',
   },
   openrouter: {
     label: 'OpenRouter API',
@@ -118,10 +118,18 @@ export function App() {
   const [githubToken, setGithubToken] = useState(() => localStorage.getItem('ts_gh_token') || '');
   const [robloxKey, setRobloxKey] = useState(() => localStorage.getItem('ts_rbx_key') || '');
   const [ghUser, setGhUser] = useState('');
-  const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('ts_ai_provider') || 'github');
-  const [aiUrl, setAiUrl] = useState(() => localStorage.getItem('ts_ai_url') || AI_PRESETS.github.url);
-  const [aiKey, setAiKey] = useState(() => localStorage.getItem('ts_ai_key') || '');
-  const [aiModel, setAiModel] = useState(() => localStorage.getItem('ts_ai_model') || AI_PRESETS.github.model);
+  const [aiProvider, setAiProvider] = useState(
+    () => localStorage.getItem('ts_ai_provider') || (import.meta.env.VITE_GEMINI_API_KEY ? 'gemini' : 'github')
+  );
+  const [aiUrl, setAiUrl] = useState(
+    () => localStorage.getItem('ts_ai_url') || (import.meta.env.VITE_GEMINI_API_KEY ? AI_PRESETS.gemini.url : AI_PRESETS.github.url)
+  );
+  const [aiKey, setAiKey] = useState(
+    () => localStorage.getItem('ts_ai_key') || import.meta.env.VITE_GEMINI_API_KEY || ''
+  );
+  const [aiModel, setAiModel] = useState(
+    () => localStorage.getItem('ts_ai_model') || (import.meta.env.VITE_GEMINI_API_KEY ? 'gemini-3.8-flash' : AI_PRESETS.github.model)
+  );
   const [showConnectorBox, setShowConnectorBox] = useState(false);
   const [connectorStatus, setConnectorStatus] = useState('');
   const [ownerPass, setOwnerPass] = useState(() => localStorage.getItem('ts_owner_pass') || '');
