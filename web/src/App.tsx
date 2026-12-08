@@ -451,10 +451,15 @@ Rules for plan:
       },
       body: JSON.stringify({
         model: aiModel || 'gpt-4o-mini',
-        response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: sysPrompt },
-          ...(active.planInternal ? [{ role: 'system', content: `Previous story plan to update if requested: ${active.planInternal.slice(0, 3500)}` }] : []),
+          {
+            role: 'system',
+            content:
+              sysPrompt +
+              (active.planInternal
+                ? `\n\nPrevious story plan to update if requested:\n${active.planInternal.slice(0, 3500)}`
+                : ''),
+          },
           ...msgs.map((m) => ({
             role: m.role === 'ai' ? 'assistant' : 'user',
             content: m.text,
