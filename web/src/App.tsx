@@ -19,9 +19,18 @@ interface ChatSession {
   planInternal: string;
   cast: string[];
   customIds?: string;
+  vibe?: string;
   step: number; // 1..5 pinpoint current step
   editingVideoTitle?: string;
 }
+
+const EMOTIONS = [
+  { id: 'shock', label: '😱 Shock' },
+  { id: 'laugh', label: '😂 Laugh' },
+  { id: 'love', label: '😍 Love' },
+  { id: 'blushing', label: '😳 Blushing' },
+  { id: 'furious', label: '😡 Furious' },
+];
 
 const AI_PRESETS: Record<string, { label: string; url: string; model: string }> = {
   github: {
@@ -200,6 +209,12 @@ export function App() {
   const [releases, setReleases] = useState<Record<string, ReleaseMedia>>({});
   const [liveJobSummary, setLiveJobSummary] = useState('');
   const [showScriptPreview, setShowScriptPreview] = useState(false);
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('ts_dark_mode') === '1');
+
+  useEffect(() => {
+    localStorage.setItem('ts_dark_mode', darkMode ? '1' : '0');
+    document.body.classList.toggle('dark-mode', darkMode);
+  }, [darkMode]);
 
   const active = sessions.find((s) => s.id === activeId) || sessions[0];
 
@@ -322,6 +337,15 @@ export function App() {
 
   const startNewChat = (idea = '') => {
     const s = newSession(idea);
+    setSessions((prev) => [s, ...prev]);
+    setActiveId(s.id);
+    setTab('create');
+    setShowHistory(false);
+  };
+
+  const remixVideo = (videoTitle: string) => {
+    const s = newSession(`Remix "${videoTitle}" with a wild new plot twist and funnier faces!`);
+    s.title = `Remix: ${videoTitle.slice(0, 22)}`;
     setSessions((prev) => [s, ...prev]);
     setActiveId(s.id);
     setTab('create');
@@ -673,12 +697,23 @@ Rules for plan:
     <>
       <div className="topbar">
         <div className="brand">⚡ TOWN STORY<sup>AI</sup></div>
-        <div className="pill">
-          {isOwner
-            ? '👑 Owner · Unlimited'
-            : user
-              ? `${user.displayName?.split(' ')[0] || 'Member'} · ${freeLeft} free left`
-              : `${freeLeft} Free Videos`}
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <button
+            type="button"
+            className="pill"
+            style={{ cursor: 'pointer', padding: '5px 9px' }}
+            onClick={() => setDarkMode((d) => !d)}
+            title="Toggle Neon Dark Mode"
+          >
+            {darkMode ? '☀️' : '🌙'}
+          </button>
+          <div className="pill">
+            {isOwner
+              ? '👑 Owner · Unlimited'
+              : user
+                ? `${user.displayName?.split(' ')[0] || 'Member'} · ${freeLeft} free left`
+                : `${freeLeft} Free Videos`}
+          </div>
         </div>
       </div>
 
@@ -861,12 +896,36 @@ Rules for plan:
                 type="button"
                 key={c.id}
                 className="pill"
-                style={{ cursor: 'pointer', background: active.cast.includes(c.id) ? '#c6ff00' : '#fff' }}
+                style={{ cursor: 'pointer', background: active.cast.includes(c.id) ? '#c6ff00' : '#fff', color: '#111' }}
                 onClick={() => toggleCast(c.id)}
               >
                 {active.cast.includes(c.id) ? `✓ ${c.label}` : `+ ${c.label}`}
               </button>
             ))}
+          </div>
+
+          <label>Scene Emotion Vibe</label>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+            {EMOTIONS.map((em) => (
+              <button
+                type="button"
+                key={em.id}
+                className="pill"
+                style={{ cursor: 'pointer', background: (active.vibe || 'shock') === em.id ? '#8e52ff' : '#fff', color: (active.vibe || 'shock') === em.id ? '#fff' : '#111' }}
+                onClick={() => updateActive({ vibe: em.id })}
+              >
+                {em.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="guide-box" style={{ marginBottom: 10, padding: '8px 10px' }}>
+            <strong>🔥 Viral Hook Meter: </strong>
+            <span style={{ fontSize: '0.84rem' }}>
+              {(active.storyLines && active.storyLines.length >= 4) || active.storySummary.length > 25
+                ? '⚡ Fast 1-Second Hook Ready!'
+                : '💡 Tip: Add a crazy twist in line 1 to stop the scroll!'}
+            </span>
           </div>
 
           <label>Add Custom Roblox Character IDs (optional — built via ROBLOX_API_KEY)</label>
@@ -977,13 +1036,32 @@ Rules for plan:
                       )}
                     </div>
                   </div>
-                  <button
-                    className="pill"
-                    style={{ cursor: 'pointer', background: '#c6ff00', whiteSpace: 'nowrap' }}
-                    onClick={() => openVideoEditChat(rel?.name || `${r.name} #${r.id}`)}
-                  >
-                    ✨ Edit in Chat
-                  </button>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {rel?.mp4Url && (
+                      <a
+                        href={rel.mp4Url}
+                        download
+                        className="pill"
+                        style={{ textDecoration: 'none', background: '#fff', color: '#111' }}
+                      >
+                        ⬇️ Save
+                      </a>
+                    )}
+                    <button
+                      className="pill"
+                      style={{ cursor: 'pointer', background: '#fff', color: '#111' }}
+                      onClick={() => remixVideo(rel?.name || `${r.name} #${r.id}`)}
+                    >
+                      🔁 Remix
+                    </button>
+                    <button
+                      className="pill"
+                      style={{ cursor: 'pointer', background: '#c6ff00', color: '#111', whiteSpace: 'nowrap' }}
+                      onClick={() => openVideoEditChat(rel?.name || `${r.name} #${r.id}`)}
+                    >
+                      ✨ Edit in Chat
+                    </button>
+                  </div>
                 </div>
               </div>
             );

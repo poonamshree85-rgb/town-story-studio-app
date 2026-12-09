@@ -154,3 +154,38 @@ input, textarea, select {
   margin-top: 10px; padding: 8px 10px; border: 2px solid var(--ink);
   border-radius: 10px; background: var(--lime); font-weight: 700; font-size: 0.82rem;
 }
+
+body.dark-mode {
+  background: #0d0d14;
+  color: #f4f5ec;
+}
+body.dark-mode .panel,
+body.dark-mode .guide-box,
+body.dark-mode .bubble.ai,
+body.dark-mode .step,
+body.dark-mode .history-item,
+body.dark-mode .tile,
+body.dark-mode .bnav,
+body.dark-mode input,
+body.dark-mode select {
+  background: #171724;
+  color: #f4f5ec;
+  border-color: #8e52ff;
+}
+body.dark-mode .panel {
+  box-shadow: 4px 4px 0 #c6ff00;
+}
+body.dark-mode .pill {
+  background: #1f1f30;
+  color: #f4f5ec;
+  border-color: #c6ff00;
+}
+body.dark-mode .bubble.user,
+body.dark-mode .step.active,
+body.dark-mode .cta:not(.sec) {
+  color: #111111;
+}
+body.dark-mode .chat-wrap {
+  background: #12121d;
+  border-color: #8e52ff;
+}
